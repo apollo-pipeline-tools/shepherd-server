@@ -1,4 +1,3 @@
-version: "3.9"
 
 services:
   db:
@@ -32,7 +31,7 @@ services:
     build: 
       context: .
       target: runtime
-    command: daphne -b 0.0.0.0 -p 8000 apollo.asgi:application
+    command: sleep infinity # daphne -b 0.0.0.0 -p 8000 apollo.asgi:application
     env_file: .env
     ports:
       - "8000:8000"
@@ -46,31 +45,33 @@ services:
         condition: service_healthy
     restart: always
 
-  celery_worker:
-    build: 
-      context: .
-      target: runtime
-    command: celery -A apollo worker --loglevel=info --concurrency=4
-    env_file: .env
-    volumes:
-      - .:/app
-    depends_on:
-      - apollo
-      - redis
-    restart: always
+# Comment out the workers for now so they don't crash loop
 
-  celery_beat:
-    build: 
-      context: .
-      target: runtime
-    command: celery -A apollo beat --loglevel=info --scheduler django_celery_beat.schedulers:DatabaseScheduler
-    env_file: .env
-    depends_on:
-      - apollo
-      - redis
-    restart: always
-    deploy:
-      replicas: 1
+  # celery_worker:
+  #   build: 
+  #     context: .
+  #     target: runtime
+  #   command: celery -A apollo worker --loglevel=info --concurrency=4
+  #   env_file: .env
+  #   volumes:
+  #     - .:/app
+  #   depends_on:
+  #     - apollo
+  #     - redis
+  #   restart: always
+
+  # celery_beat:
+  #   build: 
+  #     context: .
+  #     target: runtime
+  #   command: celery -A apollo beat --loglevel=info --scheduler django_celery_beat.schedulers:DatabaseScheduler
+  #   env_file: .env
+  #   depends_on:
+  #     - apollo
+  #     - redis
+  #   restart: always
+  #   deploy:
+  #     replicas: 1
 
 volumes:
   postgres_data:

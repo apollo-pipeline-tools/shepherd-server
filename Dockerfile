@@ -4,8 +4,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 WORKDIR /app
 # Install system packages required for psycopg2 (Postgres) and building dependencies
-RUN apt-get update && apt-get install -y --no-install-recommends libpq-dev gcc && rm -rf /var/lib/apt/lists/*
-
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential libpq-dev && rm -rf /var/lib/apt/lists/*
 # Builder
 FROM base AS builder
 COPY requirements.txt .
@@ -28,3 +27,5 @@ USER apollo
 # Expose the Daphne port and set the ASGI entrypoint
 EXPOSE 8000
 CMD ["daphne", "-b", "0.0.0.0", "-p", "8000", "apollo.asgi:application"]
+
+
