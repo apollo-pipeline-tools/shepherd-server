@@ -1,3 +1,117 @@
-from django.shortcuts import render
+import django_filters
+from django.shortcuts import get_object_or_404
+from rest_framework import viewsets, permissions, status
+from rest_framework.decorators import action
+from rest_framework.response import Response
+from django_filters.rest_framework import DjangoFilterBackend
+from rest_framework.filters import OrderingFilter
 
-# Create your views here.
+from core.permissions import IsAdminOrReadOnly, IsSupervisorOrReadOnly
+from productions.filters import VariationFilter
+from productions.models import Project, Asset, Variation, CutUnit
+from productions.serializers import (
+    ProjectSerializer,
+    CutUnitSerializer,
+    AssetSerializer,
+    VariationSerializer,
+)
+from productions.services import (
+    add_person_to_team,
+    remove_person_from_team,
+    get_published_files_for_cutunit,
+    add_variation_to_film,
+)
+from users.models import User
+from users.serializers import UserSerializer
+
+
+class ProjectViewSet(viewsets.ModelViewSet):
+    queryset = Project.objects.all()
+    serializer_class = ProjectSerializer
+    permission_classes = [permissions.IsAuthenticated, IsAdminOrReadOnly]
+    filter_backends = [DjangoFilterBackend, OrderingFilter]
+    filterset_fields = ["status", "production_type"]
+    ordering_fields = ["name", "start_date", "created_at"]
+
+    @action(methods=["get", "post"], detail=True)
+    def team(self, requset, pk=None):
+        project = self.get_object()
+        if request.method == "GET":
+            return Response(
+                UserSerializer(project.team.all(), many=True).data,
+                status=status.HTTP_200_OK,
+            )
+        if not request.user.is_admin:
+            return Response(status=status.HTTP_403_FORBIDDEN)
+
+        user = get_object_or_404(User, pk=request.data.get("user_id"))
+        add_person_to_team(project, user)
+        return Response(
+            UserSerializer(project.team.all(), many=True).data,
+            status=status.HTTP_200_OK,
+        )
+
+    @action(detail=True, methods=["delete"], url_path="team/(?P<user_id>[^/.]+)")
+    def remove_team_member(self, request, pk=None, user_id=None):
+        if not request.user.is_admin:
+            return Response(status=status.HTTP_403_FORBIDDEN)
+        project = self.get_object()
+        user = get_object_or_404(User, pk=user_id)
+        remove_person_from_team(project, user)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class CutUnitViewSet(viewsets.ModelViewSet):
+    queryset = CutUnit.objects.all()
+    serializer_class = CutUnitSerializer
+    permission_classes = [permissions.IsAuthenticated, IsSupervisorOrReadOnly]
+    filter_backends = [DjangoFilterBackend, OrderingFilter]
+    filterset_fields = ["project", "type", "parent"]
+    ordering_fields = ["name", "start_frame", "created_at"]
+
+    def update(self, request, *args, **kwargs):
+        instance = self.get_object()
+        new_name = request.data.get("name")
+        if new_name and new_name != instance.name:
+            affected = get_published_files_for_cutunit(instance)
+            if affected.exists() and not request.data.get("confirm_rename"):
+                return Response(
+                    {
+                        "detail": "This cut unit has published files. Confirm rename to proceed.",
+                        "affected_files": [str(f.id) for f in affected],
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
+        return super().update(request, *args, **kwargs)
+
+
+class AssetViewSet(viewsets.ModelViewSet):
+    queryset = Asset.objects.all()
+    serializer_class = AssetSerializer
+    permission_classes = [permissions.IsAuthenticated, IsSupervisorOrReadOnly]
+    filter_backends = [DjangoFilterBackend, OrderingFilter]
+    filterset_fields = ["project", "type"]
+    ordering_fields = ["name", "created_at"]
+
+
+class VariationViewSet(viewsets.ModelViewSet):
+    queryset = Variation.objects.all()
+    serializer_class = VariationSerializer
+    permission_classes = [permissions.IsAuthenticated, IsSupervisorOrReadOnly]
+    filter_backends = [DjangoFilterBackend, OrderingFilter]
+    filterset_class = VariationFilter
+    ordering_fields = ["number", "created_at"]
+
+    @action(detail=True, methods=["get", "post"])
+    def films(self, request, pk=None):
+        variation = self.get_object()
+        if request.method == "GET":
+            return Response(CutUnitSerializer(variation.cuts.all(), many=True).data)
+        if not request.user.is_supervisor:
+            return Response(status=status.HTTP_403_FORBIDDEN)
+        cut_unit = get_object_or_404(CutUnit, pk=request.data.get("cut_unit_id"))
+        add_variation_to_film(variation, cut_unit)
+        return Response(
+            CutUnitSerializer(variation.cuts.all(), many=True).data,
+            status=status.HTTP_201_CREATED,
+        )

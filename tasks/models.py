@@ -178,6 +178,13 @@ class Version(BaseModel):
     def __str__(self):
         return f"{self.task} - v{self.version:03d}"
 
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["task", "version"], name="unique_task_version_number"
+            )
+        ]
+
 
 class Commit(BaseModel):
     """A work-in-progress save, equivalent to a local git commit."""
@@ -210,6 +217,13 @@ class Commit(BaseModel):
 
     def __str__(self):
         return f"{self.task} - Commit {self.number}"
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["task", "number"], name="unique_task_commit_number"
+            )
+        ]
 
 
 class Comment(BaseModel):
