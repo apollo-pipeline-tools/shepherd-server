@@ -58,23 +58,6 @@ def create_commit(task, person, message="", metadata=None, max_retries=3):
     raise RuntimeError("Could not assign a commit number after several attempts.")
 
 
-def generate_path(version, role, file_type, export_name=None):
-
-    if role == "export" and not export_name:
-        raise ValidationError("export_name is required when role is 'export'.")
-
-    from utils.naming import generate_filename, generate_folder_path
-
-    context = {
-        "task": version.task,
-        "version": version.version,
-        "role": role,
-        "file_type": file_type,
-        "export_name": export_name,
-    }
-    return {"name": generate_filename(context), "path": generate_folder_path(context)}
-
-
 def finalize_publish(version, file_ids):
     """
     Links already-uploaded files to a reserved version, marks it complete.

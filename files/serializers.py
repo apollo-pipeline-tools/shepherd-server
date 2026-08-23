@@ -1,6 +1,13 @@
 from rest_framework import serializers
 
-from files.models import File
+from files.models import File, FileType, LinkFile, Annotation
+
+
+class FileTypeSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = FileType
+        fields = ["id", "name", "extensions", "package"]
+        read_only_fields = ["id"]
 
 
 class FileSerializer(serializers.ModelSerializer):
@@ -19,3 +26,18 @@ class FileSerializer(serializers.ModelSerializer):
             "save_status",
             "uploaded_by",
         ]
+        read_only_fields = fields  # It's entirely read only because the record is created using the upload_file method
+
+
+class LinkFileSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = LinkFile
+        fields = ["id", "source", "target", "metadata"]
+        read_only_fields = ["id"]
+
+
+class AnnotationSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Annotation
+        fields = ["id", "file", "annotations"]
+        read_only_fields = ["id"]

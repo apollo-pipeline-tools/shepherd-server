@@ -34,13 +34,13 @@ from tasks.services import (
     assign_task,
     reserve_version,
     create_commit,
-    generate_path,
     finalize_publish,
     subscribe_multiple_users,
     subscribe_single_user,
     unassign_task,
     unsubscribe_multiple_users,
 )
+from core.services import generate_path
 
 
 class PriorityLevelViewSet(viewsets.ModelViewSet):
