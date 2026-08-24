@@ -61,7 +61,7 @@ class FileViewSet(
             self.get_serializer_class(file_obj).data, status=status.HTTP_201_CREATED
         )
 
-    @action(method=["get"], detail=True)
+    @action(methods=["get"], detail=True)
     def download(self, request, pk=None):
         """Planned -- depends on the nginx service, not in docker-compose yet (Tier 3)."""
         return Response(

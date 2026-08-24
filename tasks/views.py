@@ -28,7 +28,7 @@ from tasks.serializers import (
     VersionSerializer,
     CommitSerializer,
     CommentSerializer,
-    CheckListSerializer,
+    ChecklistSerializer,
 )
 from tasks.services import (
     assign_task,
@@ -223,7 +223,7 @@ class CommentViewSet(viewsets.ModelViewSet):
 
 class CheckListViewSet(viewsets.ModelViewSet):
     queryset = CheckList.objects.all()
-    serializer_class = CheckListSerializer
+    serializer_class = ChecklistSerializer
     permission_classes = [permissions.IsAuthenticated]
     filter_backends = [DjangoFilterBackend]
     filterset_fields = ["task"]

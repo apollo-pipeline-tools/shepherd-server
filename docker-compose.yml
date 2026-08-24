@@ -7,6 +7,8 @@ services:
       POSTGRES_DB: ${DB_NAME}
       POSTGRES_USER: ${DB_USER}
       POSTGRES_PASSWORD: ${DB_PASSWORD}
+    ports:
+      - "5433:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -33,6 +35,7 @@ services:
       target: runtime
     command: sleep infinity # daphne -b 0.0.0.0 -p 8000 apollo.asgi:application
     env_file: .env
+    user: root # to give root access to the dev container
     ports:
       - "8000:8000"
     volumes:

@@ -41,6 +41,7 @@ INSTALLED_APPS = [
     "django.contrib.messages",
     "django.contrib.staticfiles",
     "channels",
+    "django_extensions",
     "django_filters",
     "rest_framework",
     "corsheaders",
@@ -88,7 +89,7 @@ REST_FRAMEWORK = {
     "DEFAULT_THROTTLE_CLASSES": ("rest_framework.throttling.UserRateThrottle",),
     "DEFAULT_THROTTLE_RATES": {"user": "500/hour"},
     "DEFAULT_FILTER_BACKENDS": [
-        "django_filteres.rest_framework.DjangoFilterBackend",
+        "django_filters.rest_framework.DjangoFilterBackend",
         "rest_framework.filters.OrderingFilter",
     ],
 }
@@ -100,9 +101,14 @@ SIMPLE_JWT = {
     ),
     "REFRESH_TOKEN_LIFETIME": timedelta(days=14),
 }
-
-CORS_ALLOWED_ORIGINS = os.environ.get("CORS_ALLOWED_ORIGINS", "").split(",")
-
+CORS_ALLOWED_ORIGINS = [
+    "http://localhost:3000",
+]
+# CORS_ALLOWED_ORIGINS = [
+#     origin.strip()
+#     for origin in os.environ.get("CORS_ALLOWED_ORIGINS", "").split(",")
+#     if origin.strip()
+# ]
 WSGI_APPLICATION = "apollo.wsgi.application"
 
 

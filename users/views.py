@@ -2,7 +2,9 @@ from rest_framework import mixins, permissions, viewsets, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
-
+from rest_framework_simplejwt.tokens import RefreshToken
+from rest_framework_simplejwt.exceptions import TokenError, InvalidToken
+from django.utils import timezone
 from users.models import User, JWTToken
 from users.serializers import (
     UserSerializer,
@@ -10,6 +12,64 @@ from users.serializers import (
     UserSelfUpdateSerializer,
 )
 from users.services import revoke_all_sessions
+
+
+class CustomTokenObtainPairView(TokenObtainPairView):
+    """
+    Uses the stock TokenObtainPairSerializer as-is -- it only needs to
+    authenticate and issue tokens. Recording the JWTToken row is session
+    bookkeeping, an orchestration step that belongs here, after validation
+    has already succeeded, not inside the serializer's validate().
+    """
+
+    def post(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        try:
+            serializer.is_valid(raise_exception=True)
+        except TokenError as e:
+            raise InvalidToken(e.args[0])
+
+        JWTToken.objects.create(
+            user=serializer.user,
+            refresh_token=serializer.validated_data["refresh"],
+            os=request.META.get("HTTP_X_CLIENT_OS", ""),
+            browser=request.META.get("HTTP_USER_AGENT", "")[:150],
+            ip=self._client_ip(request),
+            expires_time=self._refresh_expiry(serializer.validated_data["refresh"]),
+        )
+        return Response(serializer.validated_data, status=status.HTTP_200_OK)
+
+    @staticmethod
+    def _client_ip(request):
+        xff = request.META.get("HTTP_X_FORWARDED_FOR")
+        if xff:
+            return xff.split(",")[0].strip()
+        return request.META.get("REMOTE_ADDR")
+
+    @staticmethod
+    def _refresh_expiry(refresh_str):
+        token = RefreshToken(refresh_str)
+        return timezone.datetime.fromtimestamp(
+            token["exp"], tz=timezone.get_current_timezone()
+        )
+
+
+class CustomTokenRefreshView(TokenRefreshView):
+    """
+    Revocation check happens here, before delegating to the stock view --
+    same reasoning: "is this session revoked" is a business rule the view
+    enforces, not something baked into the serializer's validate().
+    """
+
+    def post(self, request, *args, **kwargs):
+        refresh_str = request.data.get("refresh")
+        record = JWTToken.objects.filter(refresh_token=refresh_str).first()
+        if record and not record.is_active:
+            return Response(
+                {"detail": "This session has been revoked."},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+        return super().post(request, *args, **kwargs)
 
 
 class LogoutView(viewsets.ViewSet):

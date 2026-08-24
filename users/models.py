@@ -18,7 +18,15 @@ class Role(BaseModel):
 
     name = models.CharField(max_length=100, unique=True)
     rank = models.IntegerField()
-    permissions = models.ManyToManyField('auth.Permission', blank=True)
+    permissions = models.ManyToManyField("auth.Permission", blank=True)
+    is_supervisor = models.BooleanField(
+        default=False,
+        help_text="Can review/approve work and manage task assignments across artists.",
+    )
+    is_admin = models.BooleanField(
+        default=False,
+        help_text="Can manage user accounts and studio-wide configuration.",
+    )
 
     def __str__(self):
         return f"{self.name} (Rank: {self.rank})"
@@ -31,11 +39,11 @@ class User(AbstractBaseUser, PermissionsMixin, BaseModel):
     email = models.EmailField(unique=True)
 
     role = models.ForeignKey(
-        Role, on_delete=models.SET_NULL, null=True, related_name='users')
-    departments = models.ManyToManyField(
-        Department, related_name='users', blank=True)
+        Role, on_delete=models.SET_NULL, null=True, related_name="users"
+    )
+    departments = models.ManyToManyField(Department, related_name="users", blank=True)
 
-    avatar = models.FileField(upload_to='avatars/', null=True, blank=True)
+    avatar = models.FileField(upload_to="avatars/", null=True, blank=True)
     is_active = models.BooleanField(default=True)
     is_staff = models.BooleanField(default=False)
     last_seen = models.DateTimeField(null=True, blank=True)
@@ -45,9 +53,9 @@ class User(AbstractBaseUser, PermissionsMixin, BaseModel):
     # filter_presets = models.ManyToManyField('FilterPreset', blank=True)
 
     # Django requires this to be the unique identifier for the model
-    USERNAME_FIELD = 'username'
+    USERNAME_FIELD = "username"
     # Prompts for email when creating superusers via CLI
-    REQUIRED_FIELDS = ['email']
+    REQUIRED_FIELDS = ["email"]
 
     objects = CustomUserManager()
 
@@ -57,25 +65,31 @@ class User(AbstractBaseUser, PermissionsMixin, BaseModel):
     def get_full_name(self):
         return f"{self.first_name} {self.last_name}".strip()
 
-    def has_extended_access(self):
-        """Returns True if the user has management-level access (rank >= 5)"""
-        if self.role:
-            return self.role.rank >= 5
-        return False
+    @property
+    def is_admin(self):
+        return bool(self.role and self.role.is_admin)
+
+    @property
+    def is_supervisor(self):
+        # admin implies supervisor -- an admin can do everything a
+        # supervisor can, without a studio having to check both boxes
+        return bool(self.role and (self.role.is_supervisor or self.role.is_admin))
 
     def deactivate(self):
         """Distinct from soft_delete; deactivates login ability."""
         self.is_active = False
-        self.save(update_fields=['is_active'])
+        self.save(update_fields=["is_active"])
 
 
 class JWTToken(BaseModel):
     """
-    Tracks active refresh tokens to allow per-device revocation 
+    Tracks active refresh tokens to allow per-device revocation
     and session auditing.
     """
+
     user = models.ForeignKey(
-        User, on_delete=models.CASCADE, related_name='active_tokens')
+        User, on_delete=models.CASCADE, related_name="active_tokens"
+    )
     os = models.CharField(max_length=50, blank=True)
     browser = models.CharField(max_length=150, blank=True)
     ip = models.GenericIPAddressField(null=True, blank=True)

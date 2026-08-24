@@ -86,7 +86,7 @@ class Entity(BaseModel):
         abstract = True
 
 
-class CutUnit(Entiy):
+class CutUnit(Entity):
     """
     Represents structural units in film/TV production (Episode, Sequence, Shot).
     Self-referential parent FK defines hierarchy (Shot -> Sequence -> Episode).

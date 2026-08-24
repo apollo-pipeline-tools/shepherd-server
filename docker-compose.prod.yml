@@ -1,0 +1,78 @@
+
+services:
+  db:
+    image: postgres:15-alpine
+    env_file: .env
+    environment:
+      POSTGRES_DB: ${DB_NAME}
+      POSTGRES_USER: ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER} -d ${DB_NAME}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    restart: always
+
+  redis:
+    image: redis:7-alpine
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: always
+
+  apollo:
+    build: 
+      context: .
+      target: runtime
+    command: daphne -b 0.0.0.0 -p 8000 apollo.asgi:application
+    env_file: .env
+    ports:
+      - "8000:8000"
+    volumes: []
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: always
+
+# Comment out the workers for now so they don't crash loop
+
+  # celery_worker:
+  #   build: 
+  #     context: .
+  #     target: runtime
+  #   command: celery -A apollo worker --loglevel=info --concurrency=4
+  #   env_file: .env
+  #   volumes:
+  #     - .:/app
+  #   depends_on:
+  #     - apollo
+  #     - redis
+  #   restart: always
+
+  # celery_beat:
+  #   build: 
+  #     context: .
+  #     target: runtime
+  #   command: celery -A apollo beat --loglevel=info --scheduler django_celery_beat.schedulers:DatabaseScheduler
+  #   env_file: .env
+  #   depends_on:
+  #     - apollo
+  #     - redis
+  #   restart: always
+  #   deploy:
+  #     replicas: 1
+
+volumes:
+  postgres_data:
+  redis_data:
