@@ -7,6 +7,7 @@ from rest_framework_simplejwt.exceptions import TokenError, InvalidToken
 from django.utils import timezone
 from users.models import User, JWTToken
 from users.serializers import (
+    UserCreateSerializer,
     UserSerializer,
     UserAdminUpdateSerializer,
     UserSelfUpdateSerializer,
@@ -97,24 +98,45 @@ class LogoutView(viewsets.ViewSet):
 class IsSelfOrManager(permissions.BasePermission):
     def has_permission(self, request, view):
         if view.action == "create":
-            return bool(request.user and request.user.has_extended_access())
+            return bool(
+                request.user and (request.user.is_admin or request.user.is_supervisor)
+            )
         return True
 
     def has_object_permission(self, request, view, obj):
         if request.method in permissions.SAFE_METHODS:
             return True
-        return obj.id == request.user.id or request.user.has_extended_access()
+        return (
+            obj.id == request.user.id
+            or request.user.is_admin
+            or request.user.is_supervisor
+        )
 
 
 class UserViewSet(
-    mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    mixins.CreateModelMixin,
+    mixins.UpdateModelMixin,
+    viewsets.GenericViewSet,
 ):
     """
     For read-only users. User creation and management goes through admin site or a separate studio-invite flow.
     """
 
     queryset = User.objects.all()
-    serializer_class = UserSerializer
+    permission_classes = [permissions.IsAuthenticated, IsSelfOrManager]
+
+    def get_serializer_class(self):
+        if self.action == "create":
+            return UserCreateSerializer
+        if self.action in ("update, partial_update"):
+            target = self.get_object()
+            if self.request.user.is_admin or self.request.user.is_supervisor:
+                return UserAdminUpdateSerializer
+            if target.id == self.request.user.id:
+                return UserSelfUpdateSerializer
+        return UserSerializer
 
     @action(detail=False, methods=["get"])
     def me(self, request):
@@ -123,7 +145,7 @@ class UserViewSet(
 
     @action(detail=True, methods=["post"])
     def deactivate(self, request, pk=None):
-        if not request.user.has_extended_access():
+        if not request.user.is_admin:
             return Response(status=status.HTTP_403_FORBIDDEN)
         target = self.get_object()
         revoke_all_sessions(target)
@@ -137,7 +159,7 @@ class UserViewSet(
         which would need current-password confirmation and is a separate
         feature to build later.
         """
-        if not request.user.has_extended_access():
+        if not request.user.is_admin:
             return Response(status=status.HTTP_403_FORBIDDEN)
 
         password = request.data.get("password")

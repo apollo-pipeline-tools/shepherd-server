@@ -7,6 +7,7 @@ def revoke_all_sessions(user):
     set_password() today; reusable anywhere else a security-sensitive
     change needs to force re-authentication without duplicating the query.
     """
+    user.deactivate()
     JWTToken.objects.filter(user=user, is_active=True).update(is_active=False)
 
 

@@ -36,7 +36,8 @@ class UserSelfUpdateSerializer(UserSerializer):
     flow later; TODO
     """
 
-    class Meta:
+    class Meta(UserSerializer.Meta):
+
         read_only_fields = [
             f
             for f in UserSerializer.Meta.fields
