@@ -33,10 +33,16 @@ class ProjectViewSet(viewsets.ModelViewSet):
     filterset_fields = ["status", "production_type"]
     ordering_fields = ["name", "start_date", "created_at"]
 
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        if self.request.user.is_admin:
+            return queryset
+        return queryset.filter(team=self.request.user)
+
     @action(methods=["get", "post"], detail=True)
     def team(self, requset, pk=None):
         project = self.get_object()
-        if request.method == "GET":
+        if self.request.method == "GET":
             return Response(
                 UserSerializer(project.team.all(), many=True).data,
                 status=status.HTTP_200_OK,

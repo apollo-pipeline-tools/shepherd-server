@@ -6,7 +6,7 @@ def add_person_to_team(project: Project, user: User):
     project.team.add(user)
 
 
-def remove_person_from_team(project: Project, user, User):
+def remove_person_from_team(project: Project, user: User):
     project.team.remove(user)
 
 
