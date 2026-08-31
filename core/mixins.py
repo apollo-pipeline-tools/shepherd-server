@@ -69,18 +69,21 @@ def idempotent(view_method):
 
         existing = IdempotencyKey.objects.filter(key=key, user=request.user).first()
         if existing:
+
             return Response(existing.response_body, status=existing.response_status)
 
         try:
             with transaction.atomic():
                 response = view_method(self, request, *args, **kwargs)
-                IdempotencyKey.objects.create(
-                    key=key,
-                    user=request.user,
-                    endpoint=request.path,
-                    response_status=response.status_code,
-                    response_body=response.data,
-                )
+                # only memoize real success -- a failed attempt should be retriable, not permanently cached
+                if response.status_code < 400:
+                    IdempotencyKey.objects.create(
+                        key=key,
+                        user=request.user,
+                        endpoint=request.path,
+                        response_status=response.status_code,
+                        response_body=response.data,
+                    )
         except IntegrityError:
             existing = IdempotencyKey.objects.get(key=key, user=request.user)
             return Response(existing.response_body, status=existing.response_status)

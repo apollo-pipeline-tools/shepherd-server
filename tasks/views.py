@@ -33,14 +33,14 @@ from tasks.serializers import (
 from tasks.services import (
     assign_task,
     reserve_version,
-    create_commit,
+    reserve_commit,
     finalize_publish,
     subscribe_multiple_users,
     subscribe_single_user,
     unassign_task,
     unsubscribe_multiple_users,
+    generate_path,
 )
-from core.services import generate_path
 
 
 class PriorityLevelViewSet(viewsets.ModelViewSet):
@@ -79,7 +79,7 @@ class TaskViewSet(viewsets.ModelViewSet):
         if add_ids:
             assign_task(task, user_ids=add_ids)
         if remove_ids:
-            unassign_task(task, user_ids=add_ids)
+            unassign_task(task, user_ids=remove_ids)
         return Response(TaskSerializer(task).data)
 
     @action(detail=True, methods=["post"])
@@ -179,7 +179,7 @@ class CommitViewSet(viewsets.ModelViewSet):
 
     def create(self, request, *args, **kwargs):
         task = get_object_or_404(Task, pk=request.data.get("task"))
-        commit = create_commit(
+        commit = reserve_commit(
             task=task,
             person=request.user,
             message=request.data.get("message", ""),

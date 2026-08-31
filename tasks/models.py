@@ -353,3 +353,17 @@ class DCCPreset(BaseModel):
 
     def __str__(self):
         return f"{self.software} Preset for {self.project.code}"
+
+
+class VersionCounter(BaseModel):
+    task = models.OneToOneField(
+        Task, on_delete=models.CASCADE, related_name="version_counter"
+    )
+    current = models.PositiveIntegerField(default=0)
+
+
+class CommitCounter(BaseModel):
+    task = models.OneToOneField(
+        Task, on_delete=models.CASCADE, related_name="commit_counter"
+    )
+    current = models.PositiveIntegerField(default=0)
