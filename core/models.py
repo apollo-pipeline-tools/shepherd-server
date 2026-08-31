@@ -54,9 +54,7 @@ class IdempotencyKey(BaseModel):
     collide on the same key value.
     """
 
-    key = models.CharField(
-        max_length=255, unique=True, help_text="client-generated UUID"
-    )
+    key = models.CharField(max_length=255, help_text="client-generated UUID")
     user = models.ForeignKey(
         "users.User", on_delete=models.CASCADE, related_name="idempotency_keys"
     )

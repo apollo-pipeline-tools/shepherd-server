@@ -34,11 +34,11 @@ class FileViewSet(
     filter_backends = [DjangoFilterBackend]
     filterset_fields = ["type", "role", "upload_status"]
 
-    @action(methods=["past"], detail=False, url_path="upload")
+    @action(methods=["post"], detail=False, url_path="upload")
     def upload(self, request):
         version = get_object_or_404(Version, pk=request.data.get("version_id"))
         uploaded_file = request.FILES.get("file")
-        if not upload_file:
+        if not uploaded_file:
             return Response(
                 {"detail": "file is required."}, status=status.HTTP_400_BAD_REQUEST
             )
@@ -50,7 +50,7 @@ class FileViewSet(
                 role=request.data.get("role"),
                 file_type_name=request.data.get("file_type_name"),
                 declared_hash=request.data.get("hash"),
-                export_name=request.data.geT("export_name"),
+                export_name=request.data.get("export_name"),
                 user=request.user,
             )
 
@@ -58,7 +58,7 @@ class FileViewSet(
             raise DRFValidationError(e.message if hasattr(e, "message") else str(e))
 
         return Response(
-            self.get_serializer_class(file_obj).data, status=status.HTTP_201_CREATED
+            self.get_serializer(file_obj).data, status=status.HTTP_201_CREATED
         )
 
     @action(methods=["get"], detail=True)

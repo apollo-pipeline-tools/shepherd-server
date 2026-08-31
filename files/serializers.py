@@ -21,7 +21,7 @@ class FileSerializer(serializers.ModelSerializer):
             "hash",
             "type",
             "role",
-            "storage_type",
+            "storage_mode",
             "upload_status",
             "save_status",
             "uploaded_by",
@@ -34,6 +34,13 @@ class LinkFileSerializer(serializers.ModelSerializer):
         model = LinkFile
         fields = ["id", "source", "target", "metadata"]
         read_only_fields = ["id"]
+
+    def validate(self, attrs):
+        source = attrs.get("source", getattr(self.instance, "source", None))
+        target = attrs.get("target", getattr(self.instance, "target", None))
+        if source and target and source == target:
+            raise serializers.ValidationError("A file cannot link to itself.")
+        return attrs
 
 
 class AnnotationSerializer(serializers.ModelSerializer):

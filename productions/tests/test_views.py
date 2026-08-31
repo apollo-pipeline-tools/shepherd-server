@@ -175,14 +175,17 @@ def test_variation_filter_by_asset_query_param(api_client):
     admin = UserFactory(role=AdminRoleFactory())
     api_client.force_authenticate(user=admin)
 
-    response = api_client.get(reverse("variation-list"), {"asset": str(asset_a.id)})
+    response = api_client.get(
+        reverse("variation-list"), {"asset": str(asset_a.id)}, format="json"
+    )
     assert response.status_code == status.HTTP_200_OK
     # NOTE: assumes an unpaginated list response (plain list, no "results"
     # wrapper) -- REST_FRAMEWORK has no DEFAULT_PAGINATION_CLASS configured
     # anywhere in this project despite api.md documenting page-number
     # pagination as a convention. If pagination gets added later, this
     # assertion needs response.data["results"] instead.
-    returned_ids = {item["id"] for item in response.data}
+    print(response.json())
+    returned_ids = {item["id"] for item in response.json()["results"]}
     assert str(var_a.id) in returned_ids
 
 

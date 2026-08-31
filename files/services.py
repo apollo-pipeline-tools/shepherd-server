@@ -2,31 +2,22 @@ import hashlib, os, uuid
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.utils.timezone import activate
-from core.services import generate_path
+from tasks.services import generate_path
 from files.models import File, FileType
-
-STAGING_ROOT = getattr(settings, "FILE_STAGING_ROOT", "/data/staging")
 
 
 def get_staging_path(storage_key):
+    STAGING_ROOT = getattr(settings, "FILE_STAGING_ROOT", "/data/staging")
+
     key = str(storage_key)
     return os.path.join(STAGING_ROOT, key[:2], key)
-
-
-def _sha256(path):
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1024 * 1024), "b"):
-            h.update(chunk)
-
-    return h.hexdigest()
 
 
 def _write_and_hash(uploaded_file, dest_path):
     hasher = hashlib.sha256()
     # Chunking keeps memory flat regardless of file size
 
-    with open(dest_path, "rb") as dest:
+    with open(dest_path, "wb") as dest:
         for chunk in uploaded_file.chunks():
             dest.write(chunk)
             hasher.update(chunk)
@@ -45,8 +36,9 @@ def upload_file(
     export_name=None,
 ) -> File:
     file_type = FileType.objects.filter(name=file_type_name).first()
+
     if not file_type:
-        return ValidationError(f"Unknown file type: {file_type_name}")
+        raise ValidationError(f"Unknown file type: {file_type_name}")
     path_info = generate_path(
         version=version, role=role, file_type=file_type_name, export_name=export_name
     )
@@ -65,7 +57,7 @@ def upload_file(
     actual_hash = _write_and_hash(uploaded_file, staging_path)
     if actual_hash != declared_hash:
         os.remove(staging_path)
-        return ValidationError("Uploaded file has does not match the declared hash.")
+        raise ValidationError("Uploaded file has does not match the declared hash.")
 
     file_obj = File.objects.create(
         name=path_info["name"],
@@ -80,6 +72,7 @@ def upload_file(
         save_status="pending",
         uploaded_by=user,
     )
+
     from files.tasks import copy_to_production
 
     copy_to_production.delay(file_obj.id)

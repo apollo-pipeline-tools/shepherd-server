@@ -71,7 +71,6 @@ def test_task_assign_adds_and_removes_users(api_client):
     to_add = UserFactory()
     already_assigned = UserFactory()
     task.assignee.add(already_assigned)
-    print(task.assignee.all()[0].id)
     api_client.force_authenticate(user=user)
 
     response = api_client.post(
@@ -84,7 +83,6 @@ def test_task_assign_adds_and_removes_users(api_client):
     )
     assert response.status_code == status.HTTP_200_OK
     task.refresh_from_db()
-    print(task.assignee.all()[0].id)
     assert {u.id for u in task.assignee.all()} == {to_add.id}
 
 

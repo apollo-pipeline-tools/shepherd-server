@@ -38,12 +38,13 @@ def copy_to_production(self, file_id):
             pass
         try:
             raise self.retry(exc=exc)
-        except self.MaxRetriesExceededError:
+        except (self.MaxRetriesExceededError, IOError, OSError):
             file_obj.save_status = "copy_failed"
             file_obj.save(update_fields=["save_status"])
-            notify_copy_failed(file_obj)
+            # notify_copy_failed(file_obj)
+
         return
 
     file_obj.save_status = "copy_successful"
     file_obj.save(update_fields=["save_status"])
-    notify_copy_succeeded(file_obj)
+    # notify_copy_succeeded(file_obj)
