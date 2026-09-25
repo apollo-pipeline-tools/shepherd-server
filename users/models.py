@@ -27,6 +27,10 @@ class Role(BaseModel):
         default=False,
         help_text="Can manage user accounts and studio-wide configuration.",
     )
+    is_client = models.BooleanField(
+        default=False,
+        help_text="Has very limited access. Can only view certain comments, tasks, previews and files.",
+    )
 
     def __str__(self):
         return f"{self.name} (Rank: {self.rank})"
@@ -74,6 +78,10 @@ class User(AbstractBaseUser, PermissionsMixin, BaseModel):
         # admin implies supervisor -- an admin can do everything a
         # supervisor can, without a studio having to check both boxes
         return bool(self.role and (self.role.is_supervisor or self.role.is_admin))
+
+    @property
+    def is_client(self):
+        return bool(self.role and self.role.is_client)
 
     def deactivate(self):
         """Distinct from soft_delete; deactivates login ability."""

@@ -295,6 +295,8 @@ class Comment(BaseModel):
         "productions.CutUnit", related_name="mentions", blank=True
     )
 
+    is_client_visible = models.BooleanField(default=False)
+
     def clean(self):
         """Guardrail: Ensure that if a version is set, it belongs to the same task."""
         super().clean()

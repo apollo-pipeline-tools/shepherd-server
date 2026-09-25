@@ -32,6 +32,7 @@ class Project(BaseModel):
     render_dir = models.CharField(max_length=500, blank=True)
 
     team = models.ManyToManyField(User, related_name="projects", blank=True)
+    clients = models.ManyToManyField(User, related_name="projects", blank=True)
 
     task_types = models.ManyToManyField(
         "tasks.TaskType", related_name="projects", blank=True
