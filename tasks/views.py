@@ -1,45 +1,45 @@
-from django.shortcuts import get_object_or_404
 from django.core.exceptions import ValidationError
-from rest_framework import viewsets, mixins, permissions, status
-from rest_framework.decorators import action
-from rest_framework.response import Response
-from rest_framework.exceptions import PermissionDenied
+from django.shortcuts import get_object_or_404
 from django_filters.rest_framework import DjangoFilterBackend
+from rest_framework import mixins, permissions, status, viewsets
+from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.filters import OrderingFilter
+from rest_framework.response import Response
 
-from core.permissions import IsAdminOrReadOnly
+from core.filters import AccessScopeFilterBackend
 from core.mixins import idempotent
-from users.models import User
+from core.permissions import IsAdminOrReadOnly
 from tasks.models import (
-    PriorityLevel,
-    TaskType,
-    TaskStatus,
-    Task,
-    Version,
-    Commit,
-    Comment,
     CheckList,
+    Comment,
+    Commit,
+    PriorityLevel,
+    Task,
+    TaskStatus,
+    TaskType,
+    Version,
 )
 from tasks.serializers import (
-    PriorityLevelSerializer,
-    TaskTypeSerializer,
-    TaskStatusSerializer,
-    TaskSerializer,
-    VersionSerializer,
-    CommitSerializer,
-    CommentSerializer,
     ChecklistSerializer,
+    CommentSerializer,
+    CommitSerializer,
+    PriorityLevelSerializer,
+    TaskSerializer,
+    TaskStatusSerializer,
+    TaskTypeSerializer,
+    VersionSerializer,
 )
 from tasks.services import (
     assign_task,
-    reserve_version,
-    reserve_commit,
     finalize_publish,
+    generate_path,
+    reserve_commit,
+    reserve_version,
     subscribe_multiple_users,
     subscribe_single_user,
     unassign_task,
     unsubscribe_multiple_users,
-    generate_path,
 )
 
 
@@ -64,7 +64,11 @@ class TaskStatusViewSet(viewsets.ModelViewSet):
 
 
 class TaskViewSet(viewsets.ModelViewSet):
-    queryset = Task.objects.all()
+    queryset = (
+        Task.objects.all()
+        .select_related("cut_unit", "asset_variation")
+        .prefetch_related("assignee", "watcher")
+    )
     serializer_class = TaskSerializer
     permission_classes = [permissions.IsAuthenticated]
     filter_backends = [DjangoFilterBackend, OrderingFilter]
@@ -189,15 +193,26 @@ class CommitViewSet(viewsets.ModelViewSet):
 
 
 class CommentViewSet(viewsets.ModelViewSet):
-    queryset = Comment.objects.all()
+    queryset = Comment.objects.all().select_related("task", "version", "task__status")
     serializer_class = CommentSerializer
     permission_classes = [permissions.IsAuthenticated]
-    filter_backends = [DjangoFilterBackend, OrderingFilter]
+    filter_backends = [DjangoFilterBackend, OrderingFilter, AccessScopeFilterBackend]
     filterset_fields = ["task", "version"]
     ordering_fields = ["created_at"]
+    client_project_lookup_paths = [  # noqa: RUF012
+        "task__cut_unit__project",
+        "task__asset_variation__head__project",
+    ]
+    client_extra_filter = {  # noqa: RUF012
+        "is_client_visible": True,
+        "task__status__is_client_allowed": True,
+    }
 
     def perform_create(self, serializer):
-        serializer.save(author=self.request.user)
+        if self.request.user.is_client:
+            serializer.save(author=self.request.user, is_client_visible=True)
+        else:
+            serializer.save(author=self.request.user)
 
     def perform_update(self, serializer):
         if serializer.instance.author_id != self.request.user.id:
@@ -221,7 +236,9 @@ class CommentViewSet(viewsets.ModelViewSet):
         )
 
 
-class CheckListViewSet(viewsets.ModelViewSet):
+class CheckListViewSet(
+    viewsets.ModelViewSet
+):  # TODO: I need to implement the access scope filters here as well
     queryset = CheckList.objects.all()
     serializer_class = ChecklistSerializer
     permission_classes = [permissions.IsAuthenticated]

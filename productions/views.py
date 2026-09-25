@@ -32,7 +32,7 @@ class ProjectViewSet(viewsets.ModelViewSet):
     filter_backends = [DjangoFilterBackend, OrderingFilter, AccessScopeFilterBackend]
     filterset_fields = ["status", "production_type"]
     ordering_fields = ["name", "start_date", "created_at"]
-    client_project_lookup_paths = ""
+    client_project_lookup_paths = [""]
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -70,16 +70,14 @@ class ProjectViewSet(viewsets.ModelViewSet):
 
 class CutUnitViewSet(viewsets.ModelViewSet):
     queryset = (
-        CutUnit.objects.all()
-        .select_related("project")
-        .prefetch_related("project__clients")
+        CutUnit.objects.all().select_related("project").prefetch_related("project")
     )
     serializer_class = CutUnitSerializer
     permission_classes = [permissions.IsAuthenticated, IsSupervisorOrReadOnly]
     filter_backends = [DjangoFilterBackend, OrderingFilter, AccessScopeFilterBackend]
     filterset_fields = ["project", "type", "parent"]
     ordering_fields = ["name", "start_frame", "created_at"]
-    client_project_lookup_paths = "project__clients"
+    client_project_lookup_paths = ["project__clients"]
 
     def update(self, request, *args, **kwargs):
         instance = self.get_object()
@@ -108,7 +106,7 @@ class AssetViewSet(viewsets.ModelViewSet):
     filter_backends = [DjangoFilterBackend, OrderingFilter, AccessScopeFilterBackend]
     filterset_fields = ["project", "type"]
     ordering_fields = ["name", "created_at"]
-    client_project_lookup_paths = "project__clients"
+    client_project_lookup_paths = ["project"]
 
 
 class VariationViewSet(viewsets.ModelViewSet):
@@ -122,7 +120,7 @@ class VariationViewSet(viewsets.ModelViewSet):
     filter_backends = [DjangoFilterBackend, OrderingFilter, AccessScopeFilterBackend]
     filterset_class = VariationFilter
     ordering_fields = ["number", "created_at"]
-    client_project_lookup_paths = "head__project__clients"
+    client_project_lookup_paths = ["head__project"]
 
     @action(detail=True, methods=["get", "post"])
     def films(self, request, pk=None):
