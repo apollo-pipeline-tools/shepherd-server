@@ -1,4 +1,5 @@
 from django_filters import FilterSet, UUIDFilter
+
 from productions.models import Variation
 
 
@@ -7,4 +8,4 @@ class VariationFilter(FilterSet):
 
     class Meta:
         model = Variation
-        fields = ["asset"]
+        fields = ["asset"]  # noqa: RUF012

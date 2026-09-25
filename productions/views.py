@@ -1,37 +1,38 @@
-import django_filters
 from django.shortcuts import get_object_or_404
-from rest_framework import viewsets, permissions, status
-from rest_framework.decorators import action
-from rest_framework.response import Response
 from django_filters.rest_framework import DjangoFilterBackend
+from rest_framework import permissions, status, viewsets
+from rest_framework.decorators import action
 from rest_framework.filters import OrderingFilter
+from rest_framework.response import Response
 
+from core.filters import AccessScopeFilterBackend
 from core.permissions import IsAdminOrReadOnly, IsSupervisorOrReadOnly
 from productions.filters import VariationFilter
-from productions.models import Project, Asset, Variation, CutUnit
+from productions.models import Asset, CutUnit, Project, Variation
 from productions.serializers import (
-    ProjectSerializer,
-    CutUnitSerializer,
     AssetSerializer,
+    CutUnitSerializer,
+    ProjectSerializer,
     VariationSerializer,
 )
 from productions.services import (
     add_person_to_team,
-    remove_person_from_team,
-    get_published_files_for_cutunit,
     add_variation_to_film,
+    get_published_files_for_cutunit,
+    remove_person_from_team,
 )
 from users.models import User
 from users.serializers import UserSerializer
 
 
 class ProjectViewSet(viewsets.ModelViewSet):
-    queryset = Project.objects.all()
+    queryset = Project.objects.all().prefetch_related("clients")
     serializer_class = ProjectSerializer
     permission_classes = [permissions.IsAuthenticated, IsAdminOrReadOnly]
-    filter_backends = [DjangoFilterBackend, OrderingFilter]
+    filter_backends = [DjangoFilterBackend, OrderingFilter, AccessScopeFilterBackend]
     filterset_fields = ["status", "production_type"]
     ordering_fields = ["name", "start_date", "created_at"]
+    client_project_lookup_paths = ""
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -42,7 +43,7 @@ class ProjectViewSet(viewsets.ModelViewSet):
     @action(methods=["get", "post"], detail=True)
     def team(self, requset, pk=None):
         project = self.get_object()
-        if self.request.method == "GET":
+        if request.method == "GET":
             return Response(
                 UserSerializer(project.team.all(), many=True).data,
                 status=status.HTTP_200_OK,
@@ -68,12 +69,17 @@ class ProjectViewSet(viewsets.ModelViewSet):
 
 
 class CutUnitViewSet(viewsets.ModelViewSet):
-    queryset = CutUnit.objects.all()
+    queryset = (
+        CutUnit.objects.all()
+        .select_related("project")
+        .prefetch_related("project__clients")
+    )
     serializer_class = CutUnitSerializer
     permission_classes = [permissions.IsAuthenticated, IsSupervisorOrReadOnly]
-    filter_backends = [DjangoFilterBackend, OrderingFilter]
+    filter_backends = [DjangoFilterBackend, OrderingFilter, AccessScopeFilterBackend]
     filterset_fields = ["project", "type", "parent"]
     ordering_fields = ["name", "start_frame", "created_at"]
+    client_project_lookup_paths = "project__clients"
 
     def update(self, request, *args, **kwargs):
         instance = self.get_object()
@@ -92,21 +98,31 @@ class CutUnitViewSet(viewsets.ModelViewSet):
 
 
 class AssetViewSet(viewsets.ModelViewSet):
-    queryset = Asset.objects.all()
+    queryset = (
+        Asset.objects.all()
+        .select_related("project")
+        .prefetch_related("project__clients")
+    )
     serializer_class = AssetSerializer
     permission_classes = [permissions.IsAuthenticated, IsSupervisorOrReadOnly]
-    filter_backends = [DjangoFilterBackend, OrderingFilter]
+    filter_backends = [DjangoFilterBackend, OrderingFilter, AccessScopeFilterBackend]
     filterset_fields = ["project", "type"]
     ordering_fields = ["name", "created_at"]
+    client_project_lookup_paths = "project__clients"
 
 
 class VariationViewSet(viewsets.ModelViewSet):
-    queryset = Variation.objects.all()
+    queryset = (
+        Variation.objects.all()
+        .select_related("head", "head__project")
+        .prefetch_related("head__project__clients")
+    )
     serializer_class = VariationSerializer
     permission_classes = [permissions.IsAuthenticated, IsSupervisorOrReadOnly]
-    filter_backends = [DjangoFilterBackend, OrderingFilter]
+    filter_backends = [DjangoFilterBackend, OrderingFilter, AccessScopeFilterBackend]
     filterset_class = VariationFilter
     ordering_fields = ["number", "created_at"]
+    client_project_lookup_paths = "head__project__clients"
 
     @action(detail=True, methods=["get", "post"])
     def films(self, request, pk=None):
