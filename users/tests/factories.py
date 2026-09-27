@@ -1,6 +1,7 @@
 import factory
 from factory.django import DjangoModelFactory
-from users.models import User, Role, Department
+
+from users.models import Department, Role, User
 
 
 class RoleFactory(DjangoModelFactory):
@@ -19,8 +20,12 @@ class SupervisorRoleFactory(RoleFactory):
 
 
 class AdminRoleFactory(RoleFactory):
-    name = factory.Sequence(lambda n: f"Amin {n}")
+    name = factory.Sequence(lambda n: f"Admin {n}")
     is_admin = True
+
+class ClientRoleFactory(RoleFactory):
+    name = factory.Sequence(lambda n: f"Client {n}")
+    is_client = True
 
 
 class DepartmentFactory(DjangoModelFactory):

@@ -1,21 +1,21 @@
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.shortcuts import get_object_or_404
-from rest_framework import viewsets, permissions, mixins, status
+from django_filters.rest_framework import DjangoFilterBackend
+from rest_framework import mixins, permissions, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.response import Response
 from rest_framework.exceptions import ValidationError as DRFValidationError
-from django_filters.rest_framework import OrderingFilter, DjangoFilterBackend
+from rest_framework.response import Response
 
-from core.permissions import IsAdminOrReadOnly, IsSupervisorOrReadOnly
-from files.models import File, FileType, LinkFile, Annotation
+from core.filters import AccessScopeFilterBackend
+from core.permissions import IsAdminOrReadOnly
+from files.models import Annotation, File, FileType, LinkFile
 from files.serializers import (
+    AnnotationSerializer,
     FileSerializer,
     FileTypeSerializer,
     LinkFileSerializer,
-    AnnotationSerializer,
 )
 from files.services import upload_file
-
 from tasks.models import Version
 
 
@@ -31,9 +31,10 @@ class FileViewSet(
     queryset = File.objects.all()
     serializer_class = FileSerializer
     permission_classes = [permissions.IsAuthenticated]
-    filter_backends = [DjangoFilterBackend]
+    filter_backends = [DjangoFilterBackend, AccessScopeFilterBackend]
     filterset_fields = ["type", "role", "upload_status"]
-
+    client_project_lookup_paths =['versions__task__cut_unit__project','versions__task__asset_variation__head__project' ]
+    
     @action(methods=["post"], detail=False, url_path="upload")
     def upload(self, request):
         version = get_object_or_404(Version, pk=request.data.get("version_id"))

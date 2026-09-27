@@ -1,6 +1,7 @@
 from django.db import models
+
 from core.models import BaseModel
-from users.models import User, Department, Role
+from users.models import User
 
 
 class Project(BaseModel):
@@ -32,7 +33,7 @@ class Project(BaseModel):
     render_dir = models.CharField(max_length=500, blank=True)
 
     team = models.ManyToManyField(User, related_name="projects", blank=True)
-    clients = models.ManyToManyField(User, related_name="projects", blank=True)
+    clients = models.ManyToManyField(User, related_name="client_projects", blank=True)
 
     task_types = models.ManyToManyField(
         "tasks.TaskType", related_name="projects", blank=True
