@@ -34,14 +34,14 @@ class ProjectViewSet(viewsets.ModelViewSet):
     ordering_fields = ["name", "start_date", "created_at"]
     client_project_lookup_paths = [""]
 
-    def get_queryset(self):
-        queryset = super().get_queryset()
-        if self.request.user.is_admin:
-            return queryset
-        return queryset.filter(team=self.request.user)
+    # def get_queryset(self):
+    #     queryset = super().get_queryset()
+    #     if self.request.user.is_admin:
+    #         return queryset
+    #     return queryset.filter(team=self.request.user)
 
-    @action(methods=["get", "post"], detail=True)
-    def team(self, requset, pk=None):
+    @action(detail=True, methods=["get", "post"])
+    def team(self, request, pk=None):
         project = self.get_object()
         if request.method == "GET":
             return Response(

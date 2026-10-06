@@ -19,7 +19,12 @@ from productions.tests.factories import (
     VariationFactory,
 )
 from files.tests.factories import FileFactory
-from users.tests.factories import UserFactory, DepartmentFactory
+from users.tests.factories import (
+    SupervisorRoleFactory,
+    UserFactory,
+    DepartmentFactory,
+    RoleFactory,
+)
 
 
 @pytest.mark.django_db
@@ -66,11 +71,13 @@ def test_task_serializer_rejects_neither_cutunit_nor_variation_set(api_client):
 
 @pytest.mark.django_db
 def test_task_assign_adds_and_removes_users(api_client):
-    user = UserFactory()
+    user = UserFactory(role=SupervisorRoleFactory())
     task = TaskFactory(cut_unit=CutUnitFactory())
     to_add = UserFactory()
     already_assigned = UserFactory()
     task.assignee.add(already_assigned)
+    task.cut_unit.project.team.set([user])
+
     api_client.force_authenticate(user=user)
 
     response = api_client.post(
@@ -81,6 +88,7 @@ def test_task_assign_adds_and_removes_users(api_client):
         },
         format="json",
     )
+
     assert response.status_code == status.HTTP_200_OK
     task.refresh_from_db()
     assert {u.id for u in task.assignee.all()} == {to_add.id}
@@ -91,6 +99,7 @@ def test_task_watch_self_toggle_subscribes_and_unsubscribes(api_client):
     user = UserFactory()
     task = TaskFactory(cut_unit=CutUnitFactory())
     api_client.force_authenticate(user=user)
+    task.cut_unit.project.team.set([user])
 
     subscribe = api_client.post(reverse("task-watch", args=[task.id]))
     assert subscribe.data["watching"] is True
@@ -107,6 +116,7 @@ def test_task_watch_bulk_add_requires_supervisor(api_client):
     task = TaskFactory(cut_unit=CutUnitFactory())
     target = UserFactory()
     api_client.force_authenticate(user=user)
+    task.cut_unit.project.team.set([user])
 
     response = api_client.post(
         reverse("task-watch", args=[task.id]), {"add": [str(target.id)]}
@@ -121,6 +131,7 @@ def test_task_watch_bulk_remove_requires_supervisor(api_client):
     target = UserFactory()
     task.watcher.add(target)
     api_client.force_authenticate(user=user)
+    task.cut_unit.project.team.set([user])
 
     response = api_client.post(
         reverse("task-watch", args=[task.id]), {"remove": [str(target.id)]}
@@ -183,6 +194,7 @@ def test_publish_links_uploaded_files_and_marks_complete(api_client):
     version = VersionFactory(task=task)
     f1 = FileFactory(upload_status="uploaded", save_status="copy_successful")
     api_client.force_authenticate(user=user)
+    task.cut_unit.project.team.set([user])
 
     response = api_client.post(
         reverse("task-publish", args=[task.id]),
@@ -203,6 +215,7 @@ def test_publish_rejects_files_not_ready(api_client):
     version = VersionFactory(task=task)
     f1 = FileFactory(upload_status="uploading", save_status="pending")
     api_client.force_authenticate(user=user)
+    task.cut_unit.project.team.set([user])
 
     response = api_client.post(
         reverse("task-publish", args=[task.id]),
@@ -222,6 +235,7 @@ def test_publish_with_idempotency_key_returns_same_result_on_retry(api_client):
     f1 = FileFactory(upload_status="uploaded", save_status="copy_successful")
     api_client.force_authenticate(user=user)
     key = "22222222-2222-2222-2222-222222222222"
+    task.cut_unit.project.team.set([user])
 
     first = api_client.post(
         reverse("task-publish", args=[task.id]),
@@ -259,6 +273,7 @@ def test_idempotency_key_does_not_cache_a_failed_response(api_client):
     f1 = FileFactory(upload_status="uploading", save_status="pending")
     api_client.force_authenticate(user=user)
     key = "22222222-2222-2222-2222-222222222222"
+    task.cut_unit.project.team.set([user])
 
     response = api_client.post(
         reverse("task-publish", args=[task.id]),
@@ -300,6 +315,7 @@ def test_generate_path_action_returns_name_and_path(api_client):
     task = TaskFactory(cut_unit=CutUnitFactory())
     version = VersionFactory(task=task)
     api_client.force_authenticate(user=user)
+    task.cut_unit.project.team.set([user])
 
     fake_naming = mock.MagicMock()
     fake_naming.generate_filename.return_value = "APL_test_v001.ma"
@@ -324,6 +340,7 @@ def test_generate_path_action_requires_export_name_for_export_role(api_client):
     task = TaskFactory(cut_unit=CutUnitFactory())
     version = VersionFactory(task=task)
     api_client.force_authenticate(user=user)
+    task.cut_unit.project.team.set([user])
 
     # fails before reaching utils.naming, so no mocking needed here
     response = api_client.post(
@@ -369,15 +386,16 @@ def test_comment_create_sets_author_from_request(api_client):
 
 @pytest.mark.django_db
 def test_comment_update_forbidden_for_non_author(api_client):
-    author = UserFactory()
-    other = UserFactory()
+    author = UserFactory(role=RoleFactory())
+    other = UserFactory(role=RoleFactory())
     task = TaskFactory(cut_unit=CutUnitFactory())
     comment = Comment.objects.create(task=task, text="original", author=author)
     api_client.force_authenticate(user=other)
-
+    task.cut_unit.project.team.set([author, other])
     response = api_client.patch(
         reverse("comment-detail", args=[comment.id]), {"text": "edited"}
     )
+    print(response.content)
     assert response.status_code == status.HTTP_403_FORBIDDEN
 
 
@@ -387,6 +405,7 @@ def test_comment_reply_sets_parent_and_thread(api_client):
     task = TaskFactory(cut_unit=CutUnitFactory())
     root = Comment.objects.create(task=task, text="root", author=user)
     api_client.force_authenticate(user=user)
+    task.cut_unit.project.team.set([user])
 
     response = api_client.post(
         reverse("comment-reply", args=[root.id]), {"text": "a reply"}
@@ -403,10 +422,12 @@ def test_comment_reply_thread_root_propagates_through_nested_replies(api_client)
     task = TaskFactory(cut_unit=CutUnitFactory())
     root = Comment.objects.create(task=task, text="root", author=user)
     api_client.force_authenticate(user=user)
+    task.cut_unit.project.team.set([user])
 
     first_reply = api_client.post(
         reverse("comment-reply", args=[root.id]), {"text": "reply 1"}
     )
+    print(first_reply.data)
     first_reply_id = first_reply.data["id"]
 
     second_reply = api_client.post(

@@ -34,6 +34,10 @@ class FileViewSet(
     filter_backends = [DjangoFilterBackend, AccessScopeFilterBackend]
     filterset_fields = ["type", "role", "upload_status"]
     client_project_lookup_paths =['versions__task__cut_unit__project','versions__task__asset_variation__head__project' ]
+    client_extra_filter = {
+        "role__in": ["publish", "master"],
+        "versions__task__status__is_client_allowed": True,
+    }
     
     @action(methods=["post"], detail=False, url_path="upload")
     def upload(self, request):

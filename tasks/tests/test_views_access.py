@@ -9,13 +9,20 @@ from users.tests.factories import ClientRoleFactory, SupervisorRoleFactory, User
 
 # --- assign permission ---
 
+
 @pytest.mark.django_db
 def test_assign_self_does_not_require_supervisor(api_client):
     user = UserFactory(role=None)
+    user2 = UserFactory(role=None)
     task = TaskFactory(cut_unit=CutUnitFactory())
     api_client.force_authenticate(user=user)
-
-    response = api_client.post(reverse("task-assign", args=[task.id]), {"add": [str(user.id)]})
+    task.cut_unit.project.team.set([user])
+    print(task.id, user.id)
+    response = api_client.post(
+        reverse("task-assign", args=[task.id]),
+        {"add": [str(user.id)]},
+        format="json",
+    )
     assert response.status_code == status.HTTP_200_OK
     task.refresh_from_db()
     assert user in task.assignee.all()
@@ -27,8 +34,12 @@ def test_assign_others_requires_supervisor(api_client):
     target = UserFactory()
     task = TaskFactory(cut_unit=CutUnitFactory())
     api_client.force_authenticate(user=user)
+    task.cut_unit.project.team.set([user])
 
-    response = api_client.post(reverse("task-assign", args=[task.id]), {"add": [str(target.id)]})
+    response = api_client.post(
+        reverse("task-assign", args=[task.id]), {"add": [str(target.id)]}, format="json"
+    )
+    print(response.content)
     assert response.status_code == status.HTTP_403_FORBIDDEN
     task.refresh_from_db()
     assert target not in task.assignee.all()
@@ -40,8 +51,11 @@ def test_assign_others_succeeds_for_supervisor(api_client):
     target = UserFactory()
     task = TaskFactory(cut_unit=CutUnitFactory())
     api_client.force_authenticate(user=supervisor)
+    task.cut_unit.project.team.set([supervisor])
 
-    response = api_client.post(reverse("task-assign", args=[task.id]), {"add": [str(target.id)]})
+    response = api_client.post(
+        reverse("task-assign", args=[task.id]), {"add": [str(target.id)]}, format="json"
+    )
     assert response.status_code == status.HTTP_200_OK
     task.refresh_from_db()
     assert target in task.assignee.all()
@@ -56,15 +70,18 @@ def test_assign_mixed_add_self_and_remove_other_requires_supervisor(api_client):
     task = TaskFactory(cut_unit=CutUnitFactory())
     task.assignee.add(other)
     api_client.force_authenticate(user=user)
+    task.cut_unit.project.team.set([user])
 
     response = api_client.post(
         reverse("task-assign", args=[task.id]),
         {"add": [str(user.id)], "remove": [str(other.id)]},
+        format="json",
     )
     assert response.status_code == status.HTTP_403_FORBIDDEN
 
 
 # --- client scoping on Task ---
+
 
 @pytest.mark.django_db
 def test_client_sees_only_client_allowed_tasks_in_their_project(api_client):
@@ -73,13 +90,16 @@ def test_client_sees_only_client_allowed_tasks_in_their_project(api_client):
     project.clients.add(client_user)
     allowed_status = TaskStatusFactory(is_client_allowed=True)
     blocked_status = TaskStatusFactory(is_client_allowed=False)
-    visible_task = TaskFactory(cut_unit=CutUnitFactory(project=project), status=allowed_status)
+    visible_task = TaskFactory(
+        cut_unit=CutUnitFactory(project=project), status=allowed_status
+    )
     TaskFactory(cut_unit=CutUnitFactory(project=project), status=blocked_status)
     api_client.force_authenticate(user=client_user)
 
     response = api_client.get(reverse("task-list"))
     assert response.status_code == status.HTTP_200_OK
     results = response.data.get("results", response.data)
+
     assert {t["id"] for t in results} == {str(visible_task.id)}
 
 
@@ -87,7 +107,9 @@ def test_client_sees_only_client_allowed_tasks_in_their_project(api_client):
 def test_client_cannot_retrieve_task_from_unattached_project(api_client):
     client_user = UserFactory(role=ClientRoleFactory())
     allowed_status = TaskStatusFactory(is_client_allowed=True)
-    other_task = TaskFactory(cut_unit=CutUnitFactory(), status=allowed_status)  # different, unattached project
+    other_task = TaskFactory(
+        cut_unit=CutUnitFactory(), status=allowed_status
+    )  # different, unattached project
     api_client.force_authenticate(user=client_user)
 
     response = api_client.get(reverse("task-detail", args=[other_task.id]))
@@ -95,6 +117,7 @@ def test_client_cannot_retrieve_task_from_unattached_project(api_client):
 
 
 # --- client scoping + force-visibility on Comment ---
+
 
 @pytest.mark.django_db
 def test_client_comment_is_force_visible(api_client):
@@ -105,7 +128,9 @@ def test_client_comment_is_force_visible(api_client):
     task = TaskFactory(cut_unit=CutUnitFactory(project=project), status=allowed_status)
     api_client.force_authenticate(user=client_user)
 
-    response = api_client.post(reverse("comment-list"), {"task": str(task.id), "text": "looks great!"})
+    response = api_client.post(
+        reverse("comment-list"), {"task": str(task.id), "text": "looks great!"}
+    )
     assert response.status_code == status.HTTP_201_CREATED
     comment = Comment.objects.get(id=response.data["id"])
     assert comment.is_client_visible is True

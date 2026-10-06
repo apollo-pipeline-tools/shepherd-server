@@ -71,15 +71,29 @@ class TaskViewSet(viewsets.ModelViewSet):
     )
     serializer_class = TaskSerializer
     permission_classes = [permissions.IsAuthenticated]
-    filter_backends = [DjangoFilterBackend, OrderingFilter]
+    filter_backends = [DjangoFilterBackend, OrderingFilter, AccessScopeFilterBackend]
     filterset_fields = ["cut_unit", "asset_variation", "status", "assignee"]
     ordering_fields = ["start_date", "end_date", "created_at"]
+    client_project_lookup_paths = [  # noqa: RUF012
+        "cut_unit__project",
+        "asset_variation__head__project",
+    ]
+    client_extra_filter = {  # noqa: RUF012
+        "status__is_client_allowed": True,
+    }
 
     @action(detail=True, methods=["post"])
     def assign(self, request, pk=None):
         task = self.get_object()
         add_ids = request.data.get("add", [])
         remove_ids = request.data.get("remove", [])
+
+        touching_others = any(
+            str(uid) != str(request.user.id) for uid in [*add_ids, *remove_ids]
+        )
+        if touching_others and not request.user.is_supervisor:
+            return Response(status=status.HTTP_403_FORBIDDEN)
+
         if add_ids:
             assign_task(task, user_ids=add_ids)
         if remove_ids:

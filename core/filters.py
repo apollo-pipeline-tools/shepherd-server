@@ -27,11 +27,14 @@ class AccessScopeFilterBackend(BaseFilterBackend):
 
         if getattr(user, "is_admin", False):
             return queryset
+
         project_paths = getattr(view, "client_project_lookup_paths", None)
         if not project_paths:
             return queryset
+
         if not getattr(user, "is_authenticated", False):
             return queryset.none()
+
         if getattr(user, "is_client", False):
             q = Q()
             for path in project_paths:
@@ -42,5 +45,5 @@ class AccessScopeFilterBackend(BaseFilterBackend):
         q = Q()
         for path in project_paths:
             q |= Q(**{f"{_prefixed(path, 'team')}": user})
-        
+
         return queryset.filter(q).distinct()
