@@ -14,18 +14,18 @@ RUN pip wheel --no-cache-dir --no-deps --wheel-dir /app/wheels -r requirements.t
 # Runtime (Final Production Image)
 FROM base AS runtime
 # Create a non-root user for security
-RUN addgroup --system apollo && adduser --system --ingroup apollo apollo
+RUN addgroup --system shepherd && adduser --system --ingroup shepherd shepherd
 
 # Copy the pre-built wheels and install them
 COPY --from=builder /app/wheels /wheels
 RUN pip install --no-cache /wheels/*
 
 # Copy the Django project code and assign ownership to the non-root user
-COPY --chown=apollo:apollo . .
-USER apollo
+COPY --chown=shepherd:shepherd . .
+USER shepherd
 
 # Expose the Daphne port and set the ASGI entrypoint
 EXPOSE 8000
-CMD ["daphne", "-b", "0.0.0.0", "-p", "8000", "apollo.asgi:application"]
+CMD ["daphne", "-b", "0.0.0.0", "-p", "8000", "shepherd"]
 
 

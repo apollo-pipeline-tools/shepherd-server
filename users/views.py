@@ -77,6 +77,8 @@ class CustomTokenRefreshView(TokenRefreshView):
 class LogoutView(viewsets.ViewSet):
     """Revokes a single refresh token on one device"""
 
+    action_tiers = {"create": "any"}
+
     def create(self, request):
         refresh_token = request.data.get("refresh")
         if not refresh_token:

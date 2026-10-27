@@ -19,7 +19,7 @@ class ActiveModelQuerySet(models.QuerySet):
 class BaseModel(models.Model):
     """
     Abstract base class providing UUID primary keys, standard timestamps,
-    and soft deletion functionality to all Apollo models.
+    and soft deletion functionality to all shepherd models.
     """
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)

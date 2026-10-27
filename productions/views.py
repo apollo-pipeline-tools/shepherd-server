@@ -172,6 +172,7 @@ class VariationViewSet(viewsets.ModelViewSet):
         "create": "supervisor",
         "update": "supervisor",
         "destroy": "supervisor",
+        "films": "staff",
     }
 
     @action(detail=True, methods=["get", "post"])
