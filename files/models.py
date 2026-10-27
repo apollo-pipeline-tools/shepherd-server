@@ -70,6 +70,16 @@ class File(BaseModel):
         max_length=20, choices=SAVE_STATUS, default="pending"
     )
 
+    # Set at upload from the target version's task. Lets finalize_publish
+    # reject files from other projects before the file is linked to a version.
+    project = models.ForeignKey(
+        "productions.Project",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="files",
+    )
+
     uploaded_by = models.ForeignKey(
         "users.User",
         on_delete=models.SET_NULL,

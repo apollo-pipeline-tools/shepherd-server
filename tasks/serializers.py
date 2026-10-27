@@ -1,4 +1,10 @@
 from rest_framework import serializers
+
+from core.serializers import (
+    ClientHiddenFieldsMixin,
+    ImmutableFieldsMixin,
+    ScopedRelatedFieldsMixin,
+)
 from tasks.models import (
     PriorityLevel,
     TaskType,
@@ -50,7 +56,12 @@ class TaskStatusSerializer(serializers.ModelSerializer):
         read_only_fields = ["id"]
 
 
-class TaskSerializer(serializers.ModelSerializer):
+class TaskSerializer(ScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    scoped_fields = {  # noqa: RUF012
+        "cut_unit": "productions.views.CutUnitViewSet",
+        "asset_variation": "productions.views.VariationViewSet",
+    }
+
     class Meta:
         model = Task
         fields = [
@@ -70,7 +81,8 @@ class TaskSerializer(serializers.ModelSerializer):
             "estimation",
             "thumbnail",
         ]
-        read_only_fields = ["id"]
+        # assignee/watcher change only through the assign/watch actions
+        read_only_fields = ["id", "assignee", "watcher"]
 
     def validate(self, attrs):
         # Mirrors the model's CheckConstraint -- turns a raw 500 into a clean 400.
@@ -85,7 +97,10 @@ class TaskSerializer(serializers.ModelSerializer):
         return attrs
 
 
-class VersionSerializer(serializers.ModelSerializer):
+class VersionSerializer(ClientHiddenFieldsMixin, serializers.ModelSerializer):
+    # file ids include WIP files; clients see files only through /files/
+    client_hidden_fields = ("files",)
+
     class Meta:
         model = Version
         fields = [
@@ -100,17 +115,32 @@ class VersionSerializer(serializers.ModelSerializer):
             "files",
             "thumbnail",
         ]
-        read_only_fields = ["id", "version", "person", "publish_status", "files"]
+        # task is set by reserve_version in the view, never through the serializer
+        read_only_fields = ["id", "version", "task", "person", "publish_status", "files"]
 
 
 class CommitSerializer(serializers.ModelSerializer):
     class Meta:
         model = Commit
         fields = ["id", "number", "task", "version", "message", "person", "metadata"]
-        read_only_fields = ["id", "number", "version", "person"]
+        # task is set by reserve_commit in the view, never through the serializer
+        read_only_fields = ["id", "number", "task", "version", "person"]
 
 
-class CommentSerializer(serializers.ModelSerializer):
+class CommentSerializer(
+    ScopedRelatedFieldsMixin, ImmutableFieldsMixin, serializers.ModelSerializer
+):
+    scoped_fields = {  # noqa: RUF012
+        "task": "tasks.views.TaskViewSet",
+        "version": "tasks.views.VersionViewSet",
+        "referenced_messages": "tasks.views.CommentViewSet",
+        "mentioned_tasks": "tasks.views.TaskViewSet",
+        "mentioned_versions": "tasks.views.VersionViewSet",
+        "mentioned_assets": "productions.views.AssetViewSet",
+        "mentioned_films": "productions.views.CutUnitViewSet",
+    }
+    immutable_fields = ("task", "version")
+
     class Meta:
         model = Comment
         fields = [
@@ -134,7 +164,12 @@ class CommentSerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "author", "parent", "thread"]
 
 
-class ChecklistSerializer(serializers.ModelSerializer):
+class ChecklistSerializer(
+    ScopedRelatedFieldsMixin, ImmutableFieldsMixin, serializers.ModelSerializer
+):
+    scoped_fields = {"task": "tasks.views.TaskViewSet"}  # noqa: RUF012
+    immutable_fields = ("task",)
+
     class Meta:
         model = CheckList
         fields = ["id", "task", "description", "is_active", "assignee"]

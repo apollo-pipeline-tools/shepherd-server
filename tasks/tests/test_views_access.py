@@ -11,21 +11,19 @@ from users.tests.factories import ClientRoleFactory, SupervisorRoleFactory, User
 
 
 @pytest.mark.django_db
-def test_assign_self_does_not_require_supervisor(api_client):
+def test_assign_self_requires_supervisor(api_client):
     user = UserFactory(role=None)
-    user2 = UserFactory(role=None)
     task = TaskFactory(cut_unit=CutUnitFactory())
     api_client.force_authenticate(user=user)
     task.cut_unit.project.team.set([user])
-    print(task.id, user.id)
     response = api_client.post(
         reverse("task-assign", args=[task.id]),
         {"add": [str(user.id)]},
         format="json",
     )
-    assert response.status_code == status.HTTP_200_OK
+    assert response.status_code == status.HTTP_403_FORBIDDEN
     task.refresh_from_db()
-    assert user in task.assignee.all()
+    assert user not in task.assignee.all()
 
 
 @pytest.mark.django_db

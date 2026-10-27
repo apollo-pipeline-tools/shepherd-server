@@ -107,6 +107,14 @@ def finalize_publish(version, file_ids):
     if files.count() != len(file_ids):
         raise ValidationError("One or more file_ids do not exist.")
 
+    # Files carry the project of the version they were uploaded against;
+    # anything else (another project, or a legacy row with no project) is refused.
+    foreign = files.exclude(project=version.task.project)
+    if foreign.exists():
+        raise ValidationError(
+            f"Files belong to a different project: {[str(f.id) for f in foreign]}"
+        )
+
     not_ready = files.exclude(upload_status="uploaded", save_status="copy_successful")
     if not_ready.exists():
         raise ValidationError(

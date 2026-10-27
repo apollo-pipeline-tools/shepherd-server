@@ -196,6 +196,11 @@ class Variation(BaseModel):
         return f"var{self.number:03d}"
 
     @property
+    def project(self):
+        """Owning project, through the asset head -- lets Task.project work for asset tasks."""
+        return self.head.project if self.head else None
+
+    @property
     def short_asset_type(self):
         """Exposes asset type short code to Naming Service via asset relation."""
         return self.head.type.short_name if self.head and self.head.type else ""

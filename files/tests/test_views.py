@@ -37,6 +37,7 @@ def test_upload_missing_file_returns_400(api_client):
     user = UserFactory()
     version = VersionFactory(task=TaskFactory(cut_unit=CutUnitFactory()))
     api_client.force_authenticate(user=user)
+    version.task.cut_unit.project.team.add(user)
     response = api_client.post(
         reverse("file-upload"),
         {
@@ -77,13 +78,19 @@ def test_upload_returns_existing_file_on_dedup_hit(api_client, settings, tmp_pat
     content = b"dedup me"
     file_hash = hashlib.sha256(content).hexdigest()
     target_path = str(tmp_path / "prod" / "scene.ma")
-    existing = FileFactory(path=target_path, hash=file_hash, upload_status="uploaded")
+    existing = FileFactory(
+        path=target_path,
+        hash=file_hash,
+        upload_status="uploaded",
+        project=version.task.cut_unit.project,
+    )
 
     fake_naming = mock.MagicMock()
     fake_naming.generate_filename.return_value = "scene.ma"
     fake_naming.generate_folder_path.return_value = target_path
 
     api_client.force_authenticate(user=user)
+    version.task.cut_unit.project.team.add(user)
     with mock.patch.dict(
         sys.modules, {"utils": mock.MagicMock(), "utils.naming": fake_naming}
     ):

@@ -160,8 +160,8 @@ def test_create_commit_concurrent_calls_never_collide():
 def test_finalize_publish_links_files_and_marks_complete():
     task = TaskFactory(cut_unit=CutUnitFactory())
     version = VersionFactory(task=task, publish_status="pending")
-    f1 = FileFactory(upload_status="uploaded", save_status="copy_successful")
-    f2 = FileFactory(upload_status="uploaded", save_status="copy_successful")
+    f1 = FileFactory(upload_status="uploaded", save_status="copy_successful", project=task.cut_unit.project)
+    f2 = FileFactory(upload_status="uploaded", save_status="copy_successful", project=task.cut_unit.project)
 
     result = finalize_publish(version, [f1.id, f2.id])
 
@@ -175,7 +175,7 @@ def test_finalize_publish_links_files_and_marks_complete():
 def test_finalize_publish_rejects_files_not_uploaded():
     task = TaskFactory(cut_unit=CutUnitFactory())
     version = VersionFactory(task=task, publish_status="pending")
-    f1 = FileFactory(upload_status="uploading", save_status="pending")
+    f1 = FileFactory(upload_status="uploading", save_status="pending", project=task.cut_unit.project)
 
     with pytest.raises(ValidationError):
         finalize_publish(version, [f1.id])
@@ -187,7 +187,7 @@ def test_finalize_publish_rejects_files_not_copied_to_production():
     version = VersionFactory(task=task, publish_status="pending")
     # uploaded, but the staging->production copy hasn't finished -- this is
     # the exact bug the save_status check was added to catch
-    f1 = FileFactory(upload_status="uploaded", save_status="pending")
+    f1 = FileFactory(upload_status="uploaded", save_status="pending", project=task.cut_unit.project)
 
     with pytest.raises(ValidationError):
         finalize_publish(version, [f1.id])
@@ -205,7 +205,7 @@ def test_finalize_publish_rejects_nonexistent_file_ids():
 def test_finalize_publish_repeated_call_same_files_is_noop():
     task = TaskFactory(cut_unit=CutUnitFactory())
     version = VersionFactory(task=task, publish_status="pending")
-    f1 = FileFactory(upload_status="uploaded", save_status="copy_successful")
+    f1 = FileFactory(upload_status="uploaded", save_status="copy_successful", project=task.cut_unit.project)
 
     first = finalize_publish(version, [f1.id])
     second = finalize_publish(version, [f1.id])
@@ -219,8 +219,8 @@ def test_finalize_publish_repeated_call_same_files_is_noop():
 def test_finalize_publish_repeated_call_different_files_raises():
     task = TaskFactory(cut_unit=CutUnitFactory())
     version = VersionFactory(task=task, publish_status="pending")
-    f1 = FileFactory(upload_status="uploaded", save_status="copy_successful")
-    f2 = FileFactory(upload_status="uploaded", save_status="copy_successful")
+    f1 = FileFactory(upload_status="uploaded", save_status="copy_successful", project=task.cut_unit.project)
+    f2 = FileFactory(upload_status="uploaded", save_status="copy_successful", project=task.cut_unit.project)
 
     finalize_publish(version, [f1.id])
 

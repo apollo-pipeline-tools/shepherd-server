@@ -13,6 +13,7 @@ from users.tests.factories import AdminRoleFactory, ClientRoleFactory, UserFacto
 
 class _FakeView:
     """Minimal stand-in exposing just the two class attributes the backend reads."""
+
     def __init__(self, paths, extra=None):
         self.client_project_lookup_paths = paths
         self.client_extra_filter = extra or {}
@@ -20,13 +21,14 @@ class _FakeView:
 
 def _request(user):
     req = MagicMock()
-    
+
     req.user = user
 
     return req
 
 
 # --- _prefixed helper ---
+
 
 def test_prefixed_empty_path_returns_bare_field():
     assert _prefixed("", "clients") == "clients"
@@ -38,13 +40,16 @@ def test_prefixed_nonempty_path_joins_with_double_underscore():
 
 # --- admin / opt-out / anonymous ---
 
+
 @pytest.mark.django_db
 def test_admin_sees_everything_regardless_of_paths():
     admin = UserFactory(role=AdminRoleFactory())
     ProjectFactory()
     ProjectFactory()
     backend = AccessScopeFilterBackend()
-    result = backend.filter_queryset(_request(admin), Project.objects.all(), _FakeView([""]))
+    result = backend.filter_queryset(
+        _request(admin), Project.objects.all(), _FakeView([""])
+    )
     assert result.count() == 2
 
 
@@ -53,7 +58,9 @@ def test_no_paths_declared_passes_queryset_through_untouched():
     user = UserFactory(role=None)
     ProjectFactory()
     backend = AccessScopeFilterBackend()
-    result = backend.filter_queryset(_request(user), Project.objects.all(), _FakeView(None))
+    result = backend.filter_queryset(
+        _request(user), Project.objects.all(), _FakeView(None)
+    )
     assert result.count() == 1
 
 
@@ -61,11 +68,14 @@ def test_no_paths_declared_passes_queryset_through_untouched():
 def test_anonymous_user_falls_through_without_crashing():
     ProjectFactory()
     backend = AccessScopeFilterBackend()
-    result = backend.filter_queryset(_request(AnonymousUser()), Project.objects.all(), _FakeView([""]))
+    result = backend.filter_queryset(
+        _request(AnonymousUser()), Project.objects.all(), _FakeView([""])
+    )
     assert result.count() == 0  # no crash; empty is the safe default
 
 
 # --- staff (team-based) ---
+
 
 @pytest.mark.django_db
 def test_staff_sees_only_team_projects():
@@ -74,11 +84,14 @@ def test_staff_sees_only_team_projects():
     my_project.team.add(user)
     ProjectFactory()  # unrelated project, not on team
     backend = AccessScopeFilterBackend()
-    result = backend.filter_queryset(_request(user), Project.objects.all(), _FakeView([""]))
+    result = backend.filter_queryset(
+        _request(user), Project.objects.all(), _FakeView([""])
+    )
     assert list(result) == [my_project]
 
 
 # --- client (clients M2M, never team) ---
+
 
 @pytest.mark.django_db
 def test_client_sees_only_attached_projects_not_team_projects():
@@ -86,10 +99,14 @@ def test_client_sees_only_attached_projects_not_team_projects():
     my_project = ProjectFactory()
     my_project.clients.add(client_user)
     team_only_project = ProjectFactory()
-    team_only_project.team.add(client_user)  # even if also on team, client branch never checks team
+    team_only_project.team.add(
+        client_user
+    )  # even if also on team, client branch never checks team
 
     backend = AccessScopeFilterBackend()
-    result = backend.filter_queryset(_request(client_user), Project.objects.all(), _FakeView([""]))
+    result = backend.filter_queryset(
+        _request(client_user), Project.objects.all(), _FakeView([""])
+    )
     assert list(result) == [my_project]
 
 
@@ -100,7 +117,9 @@ def test_client_extra_filter_is_applied():
     project.clients.add(client_user)
     allowed_status = TaskStatusFactory(is_client_allowed=True)
     blocked_status = TaskStatusFactory(is_client_allowed=False)
-    visible_task = TaskFactory(cut_unit=CutUnitFactory(project=project), status=allowed_status)
+    visible_task = TaskFactory(
+        cut_unit=CutUnitFactory(project=project), status=allowed_status
+    )
     TaskFactory(cut_unit=CutUnitFactory(project=project), status=blocked_status)
 
     backend = AccessScopeFilterBackend()
@@ -119,7 +138,9 @@ def test_client_does_not_see_other_projects_tasks():
     my_project.clients.add(client_user)
     other_project = ProjectFactory()
     allowed_status = TaskStatusFactory(is_client_allowed=True)
-    my_task = TaskFactory(cut_unit=CutUnitFactory(project=my_project), status=allowed_status)
+    my_task = TaskFactory(
+        cut_unit=CutUnitFactory(project=my_project), status=allowed_status
+    )
     TaskFactory(cut_unit=CutUnitFactory(project=other_project), status=allowed_status)
 
     backend = AccessScopeFilterBackend()

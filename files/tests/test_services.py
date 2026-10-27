@@ -63,7 +63,12 @@ def test_upload_file_dedup_returns_existing_on_matching_path_and_hash(
     file_hash = hashlib.sha256(content).hexdigest()
     target_path = str(tmp_path / "prod" / "scene.ma")
 
-    existing = FileFactory(path=target_path, hash=file_hash, upload_status="uploaded")
+    existing = FileFactory(
+        path=target_path,
+        hash=file_hash,
+        upload_status="uploaded",
+        project=version.task.cut_unit.project,
+    )
 
     with _fake_naming(name="scene.ma", path=target_path):
         result = upload_file(

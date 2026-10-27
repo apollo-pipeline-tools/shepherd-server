@@ -1,7 +1,10 @@
 import hashlib, os, uuid
 from django.conf import settings
+from django.utils.module_loading import import_string
+
 from django.core.exceptions import ValidationError
 from django.utils.timezone import activate
+from core.filters import AccessScopeFilterBackend
 from tasks.services import generate_path
 from files.models import File, FileType
 

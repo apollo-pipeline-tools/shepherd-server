@@ -1,10 +1,13 @@
-from os import read
-
 from rest_framework import serializers
+
+from core.serializers import ClientHiddenFieldsMixin
 from productions.models import Project, CutUnit, Asset, Variation
 
 
-class ProjectSerializer(serializers.ModelSerializer):
+class ProjectSerializer(ClientHiddenFieldsMixin, serializers.ModelSerializer):
+    # server paths, internal metadata and staff ids are not for clients
+    client_hidden_fields = ("root_dir", "render_dir", "storage_mode", "metadata", "team")
+
     class Meta:
         model = Project
         fields = [
@@ -28,7 +31,9 @@ class ProjectSerializer(serializers.ModelSerializer):
         read_only_fields = ["id"]
 
 
-class CutUnitSerializer(serializers.ModelSerializer):
+class CutUnitSerializer(ClientHiddenFieldsMixin, serializers.ModelSerializer):
+    client_hidden_fields = ("metadata",)
+
     class Meta:
         model = CutUnit
         fields = [
@@ -47,7 +52,9 @@ class CutUnitSerializer(serializers.ModelSerializer):
         read_only_fields = ["id"]
 
 
-class AssetSerializer(serializers.ModelSerializer):
+class AssetSerializer(ClientHiddenFieldsMixin, serializers.ModelSerializer):
+    client_hidden_fields = ("metadata",)
+
     class Meta:
         model = Asset
         fields = [

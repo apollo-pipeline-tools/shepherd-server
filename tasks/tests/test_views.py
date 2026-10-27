@@ -29,9 +29,11 @@ from users.tests.factories import (
 
 @pytest.mark.django_db
 def test_task_serializer_rejects_both_cutunit_and_variation_set(api_client):
-    user = UserFactory()
+    user = UserFactory(role=SupervisorRoleFactory())
     cut_unit = CutUnitFactory()
     variation = VariationFactory()
+    cut_unit.project.team.add(user)
+    variation.head.project.team.add(user)
     task_type = TaskTypeFactory()
     task_status = TaskStatusFactory()
     priority = PriorityLevelFactory()
@@ -52,7 +54,7 @@ def test_task_serializer_rejects_both_cutunit_and_variation_set(api_client):
 
 @pytest.mark.django_db
 def test_task_serializer_rejects_neither_cutunit_nor_variation_set(api_client):
-    user = UserFactory()
+    user = UserFactory(role=SupervisorRoleFactory())
     task_type = TaskTypeFactory()
     task_status = TaskStatusFactory()
     priority = PriorityLevelFactory()
@@ -144,6 +146,7 @@ def test_version_create_reserves_next_number(api_client):
     user = UserFactory()
     task = TaskFactory(cut_unit=CutUnitFactory())
     api_client.force_authenticate(user=user)
+    task.cut_unit.project.team.set([user])
 
     first = api_client.post(reverse("version-list"), {"task": str(task.id)})
     second = api_client.post(reverse("version-list"), {"task": str(task.id)})
@@ -158,6 +161,7 @@ def test_version_create_with_idempotency_key_returns_same_version_on_retry(api_c
     task = TaskFactory(cut_unit=CutUnitFactory())
     api_client.force_authenticate(user=user)
     key = "11111111-1111-1111-1111-111111111111"
+    task.cut_unit.project.team.set([user])
 
     first = api_client.post(
         reverse("version-list"), {"task": str(task.id)}, HTTP_IDEMPOTENCY_KEY=key
@@ -178,6 +182,7 @@ def test_version_update_cannot_set_files_directly(api_client):
     version = VersionFactory(task=TaskFactory(cut_unit=CutUnitFactory()))
     other_file = FileFactory()
     api_client.force_authenticate(user=user)
+    version.task.cut_unit.project.team.set([user])
 
     response = api_client.patch(
         reverse("version-detail", args=[version.id]), {"files": [str(other_file.id)]}
@@ -192,7 +197,11 @@ def test_publish_links_uploaded_files_and_marks_complete(api_client):
     user = UserFactory()
     task = TaskFactory(cut_unit=CutUnitFactory())
     version = VersionFactory(task=task)
-    f1 = FileFactory(upload_status="uploaded", save_status="copy_successful")
+    f1 = FileFactory(
+        upload_status="uploaded",
+        save_status="copy_successful",
+        project=task.cut_unit.project,
+    )
     api_client.force_authenticate(user=user)
     task.cut_unit.project.team.set([user])
 
@@ -232,7 +241,11 @@ def test_publish_with_idempotency_key_returns_same_result_on_retry(api_client):
     user = UserFactory()
     task = TaskFactory(cut_unit=CutUnitFactory())
     version = VersionFactory(task=task)
-    f1 = FileFactory(upload_status="uploaded", save_status="copy_successful")
+    f1 = FileFactory(
+        upload_status="uploaded",
+        save_status="copy_successful",
+        project=task.cut_unit.project,
+    )
     api_client.force_authenticate(user=user)
     key = "22222222-2222-2222-2222-222222222222"
     task.cut_unit.project.team.set([user])
@@ -270,7 +283,9 @@ def test_idempotency_key_does_not_cache_a_failed_response(api_client):
     user = UserFactory()
     task = TaskFactory(cut_unit=CutUnitFactory())
     version = VersionFactory(task=task)
-    f1 = FileFactory(upload_status="uploading", save_status="pending")
+    f1 = FileFactory(
+        upload_status="uploading", save_status="pending", project=task.cut_unit.project
+    )
     api_client.force_authenticate(user=user)
     key = "22222222-2222-2222-2222-222222222222"
     task.cut_unit.project.team.set([user])
@@ -359,6 +374,7 @@ def test_commit_create_assigns_sequential_number(api_client):
     user = UserFactory()
     task = TaskFactory(cut_unit=CutUnitFactory())
     api_client.force_authenticate(user=user)
+    task.cut_unit.project.team.set([user])
 
     first = api_client.post(
         reverse("commit-list"), {"task": str(task.id), "message": "wip1"}
@@ -376,6 +392,7 @@ def test_comment_create_sets_author_from_request(api_client):
     user = UserFactory()
     task = TaskFactory(cut_unit=CutUnitFactory())
     api_client.force_authenticate(user=user)
+    task.cut_unit.project.team.set([user])
 
     response = api_client.post(
         reverse("comment-list"), {"task": str(task.id), "text": "looks good"}
@@ -452,6 +469,8 @@ def test_checklist_filter_by_task(api_client):
     CheckList.objects.create(task=task_a, description="item a")
     CheckList.objects.create(task=task_b, description="item b")
     api_client.force_authenticate(user=user)
+    task_a.cut_unit.project.team.add(user)
+    task_b.cut_unit.project.team.add(user)
 
     response = api_client.get(reverse("checklistitem-list"), {"task": str(task_a.id)})
     assert response.status_code == status.HTTP_200_OK

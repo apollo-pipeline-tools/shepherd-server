@@ -1,3 +1,5 @@
+from re import A
+
 from django.shortcuts import get_object_or_404
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import permissions, status, viewsets
@@ -6,7 +8,11 @@ from rest_framework.filters import OrderingFilter
 from rest_framework.response import Response
 
 from core.filters import AccessScopeFilterBackend
-from core.permissions import IsAdminOrReadOnly, IsSupervisorOrReadOnly
+from core.permissions import (
+    IsAdminOrReadOnly,
+    IsSupervisorOrReadOnly,
+    ActionTierPermission,
+)
 from productions.filters import VariationFilter
 from productions.models import Asset, CutUnit, Project, Variation
 from productions.serializers import (
@@ -28,11 +34,24 @@ from users.serializers import UserSerializer
 class ProjectViewSet(viewsets.ModelViewSet):
     queryset = Project.objects.all().prefetch_related("clients")
     serializer_class = ProjectSerializer
-    permission_classes = [permissions.IsAuthenticated, IsAdminOrReadOnly]
+    permission_classes = [
+        permissions.IsAuthenticated,
+        IsAdminOrReadOnly,
+        ActionTierPermission,
+    ]
     filter_backends = [DjangoFilterBackend, OrderingFilter, AccessScopeFilterBackend]
     filterset_fields = ["status", "production_type"]
     ordering_fields = ["name", "start_date", "created_at"]
     client_project_lookup_paths = [""]
+    action_tiers = {
+        "list": "any",
+        "retrieve": "any",
+        "create": "admin",
+        "update": "admin",
+        "destroy": "admin",
+        "team": "admin",
+        "remove_team_member": "admin",
+    }
 
     # def get_queryset(self):
     #     queryset = super().get_queryset()
@@ -73,11 +92,22 @@ class CutUnitViewSet(viewsets.ModelViewSet):
         CutUnit.objects.all().select_related("project").prefetch_related("project")
     )
     serializer_class = CutUnitSerializer
-    permission_classes = [permissions.IsAuthenticated, IsSupervisorOrReadOnly]
+    permission_classes = [
+        permissions.IsAuthenticated,
+        IsSupervisorOrReadOnly,
+        ActionTierPermission,
+    ]
     filter_backends = [DjangoFilterBackend, OrderingFilter, AccessScopeFilterBackend]
     filterset_fields = ["project", "type", "parent"]
     ordering_fields = ["name", "start_frame", "created_at"]
-    client_project_lookup_paths = ["project__clients"]
+    client_project_lookup_paths = ["project"]
+    action_tiers = {
+        "list": "staff",
+        "retrieve": "staff",
+        "create": "supervisor",
+        "update": "supervisor",
+        "destroy": "supervisor",
+    }
 
     def update(self, request, *args, **kwargs):
         instance = self.get_object()
@@ -102,11 +132,22 @@ class AssetViewSet(viewsets.ModelViewSet):
         .prefetch_related("project__clients")
     )
     serializer_class = AssetSerializer
-    permission_classes = [permissions.IsAuthenticated, IsSupervisorOrReadOnly]
+    permission_classes = [
+        permissions.IsAuthenticated,
+        IsSupervisorOrReadOnly,
+        ActionTierPermission,
+    ]
     filter_backends = [DjangoFilterBackend, OrderingFilter, AccessScopeFilterBackend]
     filterset_fields = ["project", "type"]
     ordering_fields = ["name", "created_at"]
     client_project_lookup_paths = ["project"]
+    action_tiers = {
+        "list": "staff",
+        "retrieve": "staff",
+        "create": "supervisor",
+        "update": "supervisor",
+        "destroy": "supervisor",
+    }
 
 
 class VariationViewSet(viewsets.ModelViewSet):
@@ -116,11 +157,22 @@ class VariationViewSet(viewsets.ModelViewSet):
         .prefetch_related("head__project__clients")
     )
     serializer_class = VariationSerializer
-    permission_classes = [permissions.IsAuthenticated, IsSupervisorOrReadOnly]
+    permission_classes = [
+        permissions.IsAuthenticated,
+        IsSupervisorOrReadOnly,
+        ActionTierPermission,
+    ]
     filter_backends = [DjangoFilterBackend, OrderingFilter, AccessScopeFilterBackend]
     filterset_class = VariationFilter
     ordering_fields = ["number", "created_at"]
     client_project_lookup_paths = ["head__project"]
+    action_tiers = {
+        "list": "staff",
+        "retrieve": "staff",
+        "create": "supervisor",
+        "update": "supervisor",
+        "destroy": "supervisor",
+    }
 
     @action(detail=True, methods=["get", "post"])
     def films(self, request, pk=None):
@@ -129,7 +181,11 @@ class VariationViewSet(viewsets.ModelViewSet):
             return Response(CutUnitSerializer(variation.cuts.all(), many=True).data)
         if not request.user.is_supervisor:
             return Response(status=status.HTTP_403_FORBIDDEN)
-        cut_unit = get_object_or_404(CutUnit, pk=request.data.get("cut_unit_id"))
+
+        cut_unit = get_object_or_404(
+            scope_queryset(request, Version.objects.all(), CutUnitViewSet),
+            pk=request.data.get("cut_unit_id"),
+        )
         add_variation_to_film(variation, cut_unit)
         return Response(
             CutUnitSerializer(variation.cuts.all(), many=True).data,

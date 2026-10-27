@@ -13,6 +13,7 @@ from users.serializers import (
     UserSelfUpdateSerializer,
 )
 from users.services import revoke_all_sessions
+from core.permissions import ActionTierPermission
 
 
 class CustomTokenObtainPairView(TokenObtainPairView):
@@ -95,22 +96,18 @@ class LogoutView(viewsets.ViewSet):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
-class IsSelfOrManager(permissions.BasePermission):
-    def has_permission(self, request, view):
-        if view.action == "create":
-            return bool(
-                request.user and (request.user.is_admin or request.user.is_supervisor)
-            )
-        return True
+class IsSelfOrAdmin(permissions.BasePermission):
+    """
+    Writes to a user record: admins may edit anyone, everyone else only
+    themselves. Supervisors are deliberately not included -- the admin
+    serializer can change role and is_active, so a supervisor editing
+    users could promote themselves or lock out an admin.
+    """
 
     def has_object_permission(self, request, view, obj):
         if request.method in permissions.SAFE_METHODS:
             return True
-        return (
-            obj.id == request.user.id
-            or request.user.is_admin
-            or request.user.is_supervisor
-        )
+        return obj.id == request.user.id or request.user.is_admin
 
 
 class UserViewSet(
@@ -125,17 +122,31 @@ class UserViewSet(
     """
 
     queryset = User.objects.all()
-    permission_classes = [permissions.IsAuthenticated, IsSelfOrManager]
+    permission_classes = [
+        permissions.IsAuthenticated,
+        ActionTierPermission,
+        IsSelfOrAdmin,
+    ]
+
+    action_tiers = {
+        "list": "staff",
+        "retrieve": "staff",
+        "create": "admin",
+        "update": "any",
+        "destroy": "admin",
+        "me": "any",
+        "deactivate": "admin",
+        "set_password": "admin",
+    }
 
     def get_serializer_class(self):
         if self.action == "create":
             return UserCreateSerializer
-        if self.action in ("update, partial_update"):
-            target = self.get_object()
-            if self.request.user.is_admin or self.request.user.is_supervisor:
+        if self.action in ("update", "partial_update"):
+            # IsSelfOrAdmin has already limited non-admins to their own record
+            if self.request.user.is_admin:
                 return UserAdminUpdateSerializer
-            if target.id == self.request.user.id:
-                return UserSelfUpdateSerializer
+            return UserSelfUpdateSerializer
         return UserSerializer
 
     @action(detail=False, methods=["get"])

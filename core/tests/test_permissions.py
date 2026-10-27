@@ -1,8 +1,62 @@
 import pytest
 from unittest.mock import MagicMock
+from django.urls import get_resolver
 
 from core.permissions import IsAdminOrReadOnly, IsSupervisorOrReadOnly
 from users.tests.factories import UserFactory, AdminRoleFactory, SupervisorRoleFactory
+from core.permissions import ActionTierPermission, TIER_CHECKS
+
+
+def routed_actions():
+    found = {}
+
+    def walk(patterns):
+        for p in patterns:
+            if hasattr(p, "url_patterns"):
+                walk(p.url_patterns)
+                continue
+            cb = p.callback
+            cls, actions = getattr(cb, "cls", None), getattr(cb, "actions", None)
+            if cls and actions:
+                found.setdefault(cls, set()).update(actions.values())
+
+    walk(get_resolver().url_patterns)
+    return found
+
+
+def test_every_viewset_declares_tiers():
+    missing = [
+        c.__name__ for c in routed_actions() if getattr(c, "action_tiers", None) is None
+    ]
+    assert not missing, f"No action_tiers on: {missing}"
+
+
+def test_every_routed_action_has_a_tier():
+    problems = []
+    for cls, actions in routed_actions().items():
+        tiers = getattr(cls, "action_tiers", None) or {}
+        for a in actions:
+            key = "update" if a == "partial_update" and a not in tiers else a
+            if key not in tiers:
+                problems.append(f"{cls.__name__}.{a}")
+    assert not problems, f"Actions without a tier (would default to admin): {problems}"
+
+
+def test_tier_names_are_valid():
+    for cls in routed_actions():
+        for a, t in (getattr(cls, "action_tiers", None) or {}).items():
+            assert t in TIER_CHECKS, f"{cls.__name__}.{a} -> unknown tier {t!r}"
+
+
+def test_permission_class_is_installed():
+    bad = [
+        c.__name__
+        for c in routed_actions()
+        if ActionTierPermission not in getattr(c, "permission_classes", [])
+    ]
+    assert (
+        not bad
+    ), f"ActionTierPermission missing on: {bad} (or set it as DEFAULT_PERMISSION_CLASSES)"
 
 
 def _request(method, user):

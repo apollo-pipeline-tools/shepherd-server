@@ -9,7 +9,12 @@ from rest_framework.response import Response
 
 from core.filters import AccessScopeFilterBackend
 from core.mixins import idempotent
-from core.permissions import IsAdminOrReadOnly
+from core.permissions import (
+    IsAdminOrReadOnly,
+    ActionTierPermission,
+    IsAuthorOrModerator,
+)
+from core.services import scope_queryset
 from tasks.models import (
     CheckList,
     Comment,
@@ -46,21 +51,62 @@ from tasks.services import (
 class PriorityLevelViewSet(viewsets.ModelViewSet):
     queryset = PriorityLevel.objects.all()
     serializer_class = PriorityLevelSerializer
-    permission_classes = [permissions.IsAuthenticated, IsAdminOrReadOnly]
+    permission_classes = [
+        permissions.IsAuthenticated,
+        IsAdminOrReadOnly,
+        ActionTierPermission,
+    ]
+    action_tiers = {
+        "list": "staff",
+        "retrieve": "staff",
+        "create": "admin",
+        "update": "admin",
+        "partial_update": "admin",
+        "destroy": "admin",
+    }
 
 
 class TaskTypeViewSet(viewsets.ModelViewSet):
     queryset = TaskType.objects.all()
     serializer_class = TaskTypeSerializer
-    permission_classes = [permissions.IsAuthenticated, IsAdminOrReadOnly]
-    filter_backends = [DjangoFilterBackend]
+    permission_classes = [
+        permissions.IsAuthenticated,
+        IsAdminOrReadOnly,
+        ActionTierPermission,
+    ]
+    filter_backends = [DjangoFilterBackend, OrderingFilter]
     filterset_fields = ["department", "type"]
+    action_tiers = {
+        "list": "any",
+        "retrieve": "any",
+        "create": "admin",
+        "update": "admin",
+        "partial_update": "admin",
+        "destroy": "admin",
+    }
 
 
 class TaskStatusViewSet(viewsets.ModelViewSet):
     queryset = TaskStatus.objects.all()
     serializer_class = TaskStatusSerializer
-    permission_classes = [permissions.IsAuthenticated, IsAdminOrReadOnly]
+    permission_classes = [
+        permissions.IsAuthenticated,
+        IsAdminOrReadOnly,
+        ActionTierPermission,
+    ]
+    filter_backends = [DjangoFilterBackend, OrderingFilter, AccessScopeFilterBackend]
+
+    action_tiers = {
+        "list": "any",
+        "retrieve": "any",
+        "create": "admin",
+        "update": "admin",
+        "partial_update": "admin",
+        "destroy": "admin",
+    }
+    client_extra_filter = {  # noqa: RUF012
+        "status__is_client_allowed": True,
+    }
 
 
 class TaskViewSet(viewsets.ModelViewSet):
@@ -70,7 +116,7 @@ class TaskViewSet(viewsets.ModelViewSet):
         .prefetch_related("assignee", "watcher")
     )
     serializer_class = TaskSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated, ActionTierPermission]
     filter_backends = [DjangoFilterBackend, OrderingFilter, AccessScopeFilterBackend]
     filterset_fields = ["cut_unit", "asset_variation", "status", "assignee"]
     ordering_fields = ["start_date", "end_date", "created_at"]
@@ -81,18 +127,25 @@ class TaskViewSet(viewsets.ModelViewSet):
     client_extra_filter = {  # noqa: RUF012
         "status__is_client_allowed": True,
     }
+    action_tiers = {
+        "list": "any",
+        "retrieve": "any",
+        "create": "supervisor",
+        "update": "staff",
+        "partial_update": "staff",
+        "destroy": "supervisor",
+        "assign": "supervisor",
+        "watch": "staff",
+        "generate_path_action": "staff",
+        "publish": "staff",
+    }
 
     @action(detail=True, methods=["post"])
     def assign(self, request, pk=None):
+        # supervisor-tier as a whole, self-assignment included
         task = self.get_object()
         add_ids = request.data.get("add", [])
         remove_ids = request.data.get("remove", [])
-
-        touching_others = any(
-            str(uid) != str(request.user.id) for uid in [*add_ids, *remove_ids]
-        )
-        if touching_others and not request.user.is_supervisor:
-            return Response(status=status.HTTP_403_FORBIDDEN)
 
         if add_ids:
             assign_task(task, user_ids=add_ids)
@@ -162,14 +215,35 @@ class VersionViewSet(
 ):
     queryset = Version.objects.all()
     serializer_class = VersionSerializer
-    permission_classes = [permissions.IsAuthenticated]
-    filter_backends = [DjangoFilterBackend, OrderingFilter]
+    permission_classes = [permissions.IsAuthenticated, ActionTierPermission]
+    filter_backends = [DjangoFilterBackend, OrderingFilter, AccessScopeFilterBackend]
     filterset_fields = ["task"]
     ordering_fields = ["version", "created_at"]
+    action_tiers = {
+        "list": "any",
+        "retrieve": "any",
+        "create": "staff",
+        "update": "staff",
+        "partial_update": "staff",
+        "destroy": "supervisor",
+        "files": "staff",
+        "export_to_library": "staff",
+    }
+    client_project_lookup_paths = [  # noqa: RUF012
+        "task__cut_unit__project",
+        "task__asset_variation__head__project",
+    ]
+    client_extra_filter = {  # noqa: RUF012
+        "task__status__is_client_allowed": True,
+        "files__role__in": ["publish", "master"],
+    }
 
     @idempotent
     def create(self, request, *args, **kwargs):
-        task = get_object_or_404(Task, pk=request.data.get("task"))
+        task = get_object_or_404(
+            scope_queryset(request, Task.objects.all(), TaskViewSet),
+            pk=request.data.get("task"),
+        )
         version = reserve_version(task=task, person=request.user)
         return Response(VersionSerializer(version).data, status=status.HTTP_201_CREATED)
 
@@ -190,13 +264,30 @@ class VersionViewSet(
 class CommitViewSet(viewsets.ModelViewSet):
     queryset = Commit.objects.all()
     serializer_class = CommitSerializer
-    permission_classes = [permissions.IsAuthenticated]
-    filter_backends = [DjangoFilterBackend, OrderingFilter]
+    permission_classes = [permissions.IsAuthenticated, ActionTierPermission]
+    filter_backends = [DjangoFilterBackend, OrderingFilter, AccessScopeFilterBackend]
     filterset_fields = ["task"]
     ordering_fields = ["number", "created_at"]
+    action_tiers = {
+        "list": "staff",
+        "retrieve": "staff",
+        "create": "staff",
+        "update": "staff",
+        "destroy": "supervisor",
+    }
+    client_project_lookup_paths = [  # noqa: RUF012
+        "task__cut_unit__project",
+        "task__asset_variation__head__project",
+    ]
+    client_extra_filter = {  # noqa: RUF012
+        "task__status__is_client_allowed": True,
+    }
 
     def create(self, request, *args, **kwargs):
-        task = get_object_or_404(Task, pk=request.data.get("task"))
+        task = get_object_or_404(
+            scope_queryset(request, Task.objects.all(), TaskViewSet),
+            pk=request.data.get("task"),
+        )
         commit = reserve_commit(
             task=task,
             person=request.user,
@@ -209,7 +300,11 @@ class CommitViewSet(viewsets.ModelViewSet):
 class CommentViewSet(viewsets.ModelViewSet):
     queryset = Comment.objects.all().select_related("task", "version", "task__status")
     serializer_class = CommentSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [
+        permissions.IsAuthenticated,
+        ActionTierPermission,
+        IsAuthorOrModerator,
+    ]
     filter_backends = [DjangoFilterBackend, OrderingFilter, AccessScopeFilterBackend]
     filterset_fields = ["task", "version"]
     ordering_fields = ["created_at"]
@@ -220,6 +315,14 @@ class CommentViewSet(viewsets.ModelViewSet):
     client_extra_filter = {  # noqa: RUF012
         "is_client_visible": True,
         "task__status__is_client_allowed": True,
+    }
+    action_tiers = {
+        "list": "any",
+        "retrieve": "any",
+        "create": "any",
+        "update": "any",
+        "destroy": "staff",
+        "reply": "staff",  # this should be flipped once reply feature is added
     }
 
     def perform_create(self, serializer):
@@ -250,11 +353,23 @@ class CommentViewSet(viewsets.ModelViewSet):
         )
 
 
-class CheckListViewSet(
-    viewsets.ModelViewSet
-):  # TODO: I need to implement the access scope filters here as well
+class CheckListViewSet(viewsets.ModelViewSet):
     queryset = CheckList.objects.all()
     serializer_class = ChecklistSerializer
-    permission_classes = [permissions.IsAuthenticated]
-    filter_backends = [DjangoFilterBackend]
+    permission_classes = [permissions.IsAuthenticated, ActionTierPermission]
+    filter_backends = [DjangoFilterBackend, AccessScopeFilterBackend]
     filterset_fields = ["task"]
+    action_tiers = {
+        "list": "any",
+        "retrieve": "any",
+        "create": "any",
+        "update": "any",
+        "destroy": "any",
+    }
+    client_project_lookup_paths = [  # noqa: RUF012
+        "task__cut_unit__project",
+        "task__asset_variation__head__project",
+    ]
+    client_extra_filter = {  # noqa: RUF012
+        "task__status__is_client_allowed": True,
+    }
