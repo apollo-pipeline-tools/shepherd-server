@@ -16,9 +16,13 @@ from files.serializers import (
     FileTypeSerializer,
     LinkFileSerializer,
 )
-from files.services import PathConflictError, PublishExistsError, upload_file
-from tasks.models import Version
-from tasks.views import VersionViewSet
+from files.services import (
+    PathConflictError,
+    PublishExistsError,
+    upload_file,
+)
+from tasks.models import Task, Version
+from tasks.views import TaskViewSet, VersionViewSet
 
 
 class FileTypeViewSet(viewsets.ModelViewSet):
@@ -41,7 +45,7 @@ class FileTypeViewSet(viewsets.ModelViewSet):
 class FileViewSet(
     mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet
 ):
-    queryset = File.objects.all()
+    queryset = File.objects.all().order_by("-created_at", "id")
     serializer_class = FileSerializer
     permission_classes = [permissions.IsAuthenticated, ActionTierPermission]
     filter_backends = [DjangoFilterBackend, AccessScopeFilterBackend]
@@ -63,10 +67,25 @@ class FileViewSet(
 
     @action(methods=["post"], detail=False, url_path="upload")
     def upload(self, request):
-        version = get_object_or_404(
-            scope_queryset(request, Version.objects.all(), VersionViewSet),
-            pk=request.data.get("version_id"),
-        )
+        role = request.data.get("role")
+        task = version = None
+        if request.data.get("task_id"):
+            task = get_object_or_404(
+                scope_queryset(request, Task.objects.all(), TaskViewSet),
+                pk=request.data.get("task_id"),
+            )
+        elif role == "export":
+            return Response(
+                {"detail": "task_id is required for exports."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if request.data.get("version_id") or role != "export":
+            # only exports may leave the version out. A version of another task is
+            # a 404, same as an unknown one.
+            versions = scope_queryset(request, Version.objects.all(), VersionViewSet)
+            if task is not None:
+                versions = versions.filter(task=task)
+            version = get_object_or_404(versions, pk=request.data.get("version_id"))
         uploaded_file = request.FILES.get("file")
         if not uploaded_file:
             return Response(
@@ -74,10 +93,11 @@ class FileViewSet(
             )
 
         try:
-            file_obj = upload_file(
+            file_obj, outcome = upload_file(
                 uploaded_file=uploaded_file,
                 version=version,
-                role=request.data.get("role"),
+                task=task,
+                role=role,
                 file_type_name=request.data.get("file_type_name"),
                 declared_hash=request.data.get("hash"),
                 export_name=request.data.get("export_name"),
@@ -103,8 +123,13 @@ class FileViewSet(
                 status=status.HTTP_409_CONFLICT,
             )
 
+        # 201 for a new row; 200 when nothing new was made (an export rewritten in
+        # place, or an identical export already there). Other roles keep answering
+        # 201 for an identical re-upload.
+        created = outcome == "created" or (outcome == "unchanged" and role != "export")
         return Response(
-            self.get_serializer(file_obj).data, status=status.HTTP_201_CREATED
+            self.get_serializer(file_obj).data,
+            status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
         )
 
     @action(methods=["get"], detail=True)

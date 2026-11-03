@@ -59,3 +59,29 @@ def test_staging_root_is_read_dynamically(settings, tmp_path):
     first = get_staging_path("abcdef")
     settings.FILE_STAGING_ROOT = str(tmp_path / "two")
     assert get_staging_path("abcdef") != first
+
+
+def test_concurrent_copies_to_one_dest_never_share_a_temp_name(tmp_path, monkeypatch):
+    import hashlib
+    import shutil
+
+    import files.storage as storage
+
+    src = tmp_path / "src.bin"
+    src.write_bytes(b"x")
+    digest = hashlib.sha256(b"x").hexdigest()
+    dest = tmp_path / "a" / "out.ma"
+    temp_names = []
+    real = shutil.copy2
+
+    def spy(s, d, *a, **k):
+        temp_names.append(d)
+        return real(s, d, *a, **k)
+
+    monkeypatch.setattr(storage.shutil, "copy2", spy)
+    storage.copy_into_place(str(src), str(dest), digest)
+    storage.copy_into_place(str(src), str(dest), digest)
+    assert len(set(temp_names)) == 2
+    assert all(n.startswith(str(dest)) and n.endswith(".tmp") for n in temp_names)
+    assert all(n != str(dest) + ".tmp" for n in temp_names)
+    assert sorted(p.name for p in dest.parent.iterdir()) == ["out.ma"]  # none left over

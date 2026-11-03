@@ -40,6 +40,7 @@ from tasks.services import (
     assign_task,
     finalize_publish,
     generate_path,
+    PublishNotReadyError,
     point_master,
     reserve_commit,
     reserve_version,
@@ -116,6 +117,7 @@ class TaskViewSet(viewsets.ModelViewSet):
         Task.objects.all()
         .select_related("cut_unit", "asset_variation")
         .prefetch_related("assignee", "watcher")
+        .order_by("-created_at", "id")
     )
     serializer_class = TaskSerializer
     permission_classes = [permissions.IsAuthenticated, ActionTierPermission]
@@ -182,12 +184,17 @@ class TaskViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["post"], url_path="generate-path")
     def generate_path_action(self, request, pk=None):
         task = self.get_object()
-        version = get_object_or_404(
-            Version, pk=request.data.get("version_id"), task=task
-        )
+        role = request.data.get("role")
+        version = None
+        if request.data.get("version_id") or role != "export":
+            # exports are version-free, so only they may leave version_id out
+            version = get_object_or_404(
+                Version, pk=request.data.get("version_id"), task=task
+            )
         result = generate_path(
             version=version,
-            role=request.data.get("role"),
+            task=task,
+            role=role,
             ext=request.data.get("file_type"),
             export_name=request.data.get("export_name"),
             suffix=request.data.get("suffix"),
@@ -214,20 +221,10 @@ class TaskViewSet(viewsets.ModelViewSet):
         version = get_object_or_404(
             Version, pk=request.data.get("version_id"), task=task
         )
-        if version.publish_status != "complete":
-            return Response(
-                {"detail": "Only a completed version can become the master."},
-                status=status.HTTP_409_CONFLICT,
-            )
-        publish = version.files.filter(
-            role="publish", deleted_at__isnull=True
-        ).first()
-        if publish is None or publish.save_status != "copy_successful":
-            return Response(
-                {"detail": "The version's publish file has not been copied successfully."},
-                status=status.HTTP_409_CONFLICT,
-            )
-        master = point_master(version, manual=True)
+        try:
+            master = point_master(version, manual=True)
+        except PublishNotReadyError as e:
+            return Response({"detail": str(e)}, status=status.HTTP_409_CONFLICT)
         return Response(FileSerializer(master).data)
 
 
@@ -322,7 +319,11 @@ class CommitViewSet(viewsets.ModelViewSet):
 
 
 class CommentViewSet(viewsets.ModelViewSet):
-    queryset = Comment.objects.all().select_related("task", "version", "task__status")
+    queryset = (
+        Comment.objects.all()
+        .select_related("task", "version", "task__status")
+        .order_by("-created_at", "id")
+    )
     serializer_class = CommentSerializer
     permission_classes = [
         permissions.IsAuthenticated,
@@ -378,7 +379,7 @@ class CommentViewSet(viewsets.ModelViewSet):
 
 
 class CheckListViewSet(viewsets.ModelViewSet):
-    queryset = CheckList.objects.all()
+    queryset = CheckList.objects.all().order_by("-created_at", "id")
     serializer_class = ChecklistSerializer
     permission_classes = [permissions.IsAuthenticated, ActionTierPermission]
     filter_backends = [DjangoFilterBackend, AccessScopeFilterBackend]

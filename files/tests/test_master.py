@@ -52,7 +52,7 @@ def upload(env, version, content, name="scene.ma", role="publish", **kw):
             declared_hash=_sha(content),
             user=version.person,
             **kw,
-        )
+        )[0]
 
 
 def publish(env, version, content, name="scene.ma"):
@@ -372,3 +372,111 @@ def test_concurrent_finalize_of_two_versions_leaves_one_master_on_the_higher(env
     assert version_of(master) == [3]
     assert master.source == uploads[v3.pk]
     assert master_bytes(env) == b"v3 bytes"
+
+
+@pytest.mark.django_db
+def test_stale_v2_callback_firing_after_v3_committed_changes_nothing(env):
+    v2, v3 = new_version(env, 2), new_version(env, 3)
+    p2, p3 = upload(env, v2, b"v2 bytes"), upload(env, v3, b"v3 bytes")
+    with env.capture(execute=False) as v2_callbacks:
+        finalize_publish(v2, [p2.id])
+    with env.capture(execute=True):
+        finalize_publish(v3, [p3.id])
+    assert master_bytes(env) == b"v3 bytes"
+
+    for callback in v2_callbacks:  # v2's copy finally gets its turn
+        callback()
+
+    master = master_of(env)
+    assert master_bytes(env) == b"v3 bytes"
+    assert master.hash == _sha(b"v3 bytes")
+    assert master.save_status == "copy_successful"
+    assert version_of(master) == [3]
+
+
+@pytest.mark.django_db
+def test_stale_callback_leaves_the_newer_copys_pending_status_alone(env):
+    v2, v3 = new_version(env, 2), new_version(env, 3)
+    p2, p3 = upload(env, v2, b"v2 bytes"), upload(env, v3, b"v3 bytes")
+    with env.capture(execute=False) as v2_callbacks:
+        finalize_publish(v2, [p2.id])
+    with env.capture(execute=False) as v3_callbacks:
+        finalize_publish(v3, [p3.id])
+
+    for callback in v2_callbacks:  # v3's copy has not run yet
+        callback()
+    master = master_of(env)
+    assert master.save_status == "pending"  # not failed, not successful: v2 touched nothing
+    assert not (env.root / master.path).exists()
+
+    for callback in v3_callbacks:
+        callback()
+    assert master_of(env).save_status == "copy_successful"
+    assert master_bytes(env) == b"v3 bytes"
+
+
+@pytest.mark.django_db
+def test_copy_callback_for_a_deleted_file_is_skipped(env):
+    from django.utils import timezone
+
+    with env.capture(execute=False) as callbacks:
+        publish_file = upload(env, env.v1, b"v1 bytes")
+        finalize_publish(env.v1, [publish_file.id])
+    master = master_of(env)
+    File.objects.filter(pk=master.pk).update(deleted_at=timezone.now())
+    for callback in callbacks:
+        callback()
+    assert not (env.root / master.path).exists()
+    assert File.objects.get(pk=master.pk).save_status == "pending"
+
+
+@pytest.mark.django_db
+def test_celery_copy_for_superseded_hash_is_skipped(env):
+    from files.tasks import copy_to_production
+
+    publish(env, env.v1, b"v1 bytes")
+    master = master_of(env)
+    File.objects.filter(pk=master.pk).update(save_status="pending")
+    (env.root / master.path).unlink()
+    copy_to_production.apply(args=(master.id, _sha(b"some older bytes")))
+    assert not (env.root / master.path).exists()
+    assert File.objects.get(pk=master.pk).save_status == "pending"
+    copy_to_production.apply(args=(master.id, master.hash))
+    assert File.objects.get(pk=master.pk).save_status == "copy_successful"
+
+
+@pytest.mark.django_db
+def test_naming_error_in_master_resolution_leaves_version_incomplete(env, monkeypatch):
+    from naming import NamingError
+
+    f = upload(env, env.v1, b"v1 bytes")
+
+    def broken(*args, **kwargs):
+        raise NamingError("no rule for master")
+
+    monkeypatch.setattr("tasks.services._resolve", broken)
+    with pytest.raises(NamingError):
+        with env.capture(execute=True):
+            finalize_publish(env.v1, [f.id])
+
+    env.v1.refresh_from_db()
+    assert env.v1.publish_status != "complete"
+    assert not File.objects.filter(task=env.task, role="master").exists()
+    assert env.v1.files.filter(role="master").count() == 0
+
+
+@pytest.mark.django_db
+def test_manual_point_master_rechecks_under_the_lock(env):
+    from tasks.services import PublishNotReadyError, point_master
+
+    publish(env, env.v1, b"v1 bytes")
+    stale = Version.objects.get(pk=env.v1.pk)  # the caller saw it complete...
+    assert stale.publish_status == "complete"
+    Version.objects.filter(pk=stale.pk).update(publish_status="pending")  # ...then it changed
+    with pytest.raises(PublishNotReadyError):
+        point_master(stale, manual=True)
+
+    Version.objects.filter(pk=stale.pk).update(publish_status="complete")
+    File.objects.filter(task=env.task, role="publish").update(save_status="copy_failed")
+    with pytest.raises(PublishNotReadyError):
+        point_master(stale, manual=True)

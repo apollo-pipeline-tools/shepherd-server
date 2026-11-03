@@ -32,7 +32,9 @@ from users.serializers import UserSerializer
 
 
 class ProjectViewSet(viewsets.ModelViewSet):
-    queryset = Project.objects.all().prefetch_related("clients")
+    queryset = (
+        Project.objects.all().prefetch_related("clients").order_by("-created_at", "id")
+    )
     serializer_class = ProjectSerializer
     permission_classes = [
         permissions.IsAuthenticated,
@@ -89,7 +91,10 @@ class ProjectViewSet(viewsets.ModelViewSet):
 
 class CutUnitViewSet(viewsets.ModelViewSet):
     queryset = (
-        CutUnit.objects.all().select_related("project").prefetch_related("project")
+        CutUnit.objects.all()
+        .select_related("project")
+        .prefetch_related("project")
+        .order_by("-created_at", "id")
     )
     serializer_class = CutUnitSerializer
     permission_classes = [
@@ -155,6 +160,7 @@ class VariationViewSet(viewsets.ModelViewSet):
         Variation.objects.all()
         .select_related("head", "head__project")
         .prefetch_related("head__project__clients")
+        .order_by("-created_at", "id")
     )
     serializer_class = VariationSerializer
     permission_classes = [

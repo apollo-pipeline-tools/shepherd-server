@@ -68,6 +68,10 @@ def reserve_commit(task, person, message="", metadata=""):
         )
 
 
+# Linked to a version without being part of what its publish finalized
+ATTACHED_ROLES = ("master", "export", "preview")
+
+
 def _active_publish_files(version):
     return version.files.filter(role="publish", deleted_at__isnull=True)
 
@@ -80,22 +84,25 @@ def finalize_publish(version, file_ids):
     returns the current state instead of erroring.
     """
     requested_ids = {str(fid) for fid in file_ids}
+    files = File.objects.filter(id__in=file_ids)
+
+    if files.count() != len(requested_ids):
+        raise ValidationError("One or more file_ids do not exist.")
 
     if version.publish_status == "complete":
-        # the master is linked to its version too, but is not part of what was published
+        # the master, exports and previews can be linked to the version at any time;
+        # they are not part of what was published, so they don't affect a retry
         current_ids = {
-            str(f.id) for f in version.files.exclude(role="master")
+            str(f.id) for f in version.files.exclude(role__in=ATTACHED_ROLES)
         }
-        if current_ids == requested_ids:
+        requested_core = {
+            str(f.id) for f in files.exclude(role__in=ATTACHED_ROLES)
+        }
+        if current_ids == requested_core:
             return version
         raise ValidationError(
             "Version is already complete with a different set of files."
         )
-
-    files = File.objects.filter(id__in=file_ids)
-
-    if files.count() != len(file_ids):
-        raise ValidationError("One or more file_ids do not exist.")
 
     # Files carry the project of the version they were uploaded against;
     # anything else (another project, or a legacy row with no project) is refused.
@@ -117,12 +124,22 @@ def finalize_publish(version, file_ids):
             f"A version needs exactly one publish file; got {publish_count}."
         )
     with transaction.atomic():
-        version.files.set(files)
+        # add, not set: previews/exports already linked to the version stay as they are
+        version.files.add(*files)
+        if _active_publish_files(version).count() != 1:
+            raise ValidationError(
+                "A version needs exactly one publish file; it would have "
+                f"{_active_publish_files(version).count()}."
+            )
         version.publish_status = "complete"
         version.save(update_fields=["publish_status"])
         point_master(version)
 
     return version
+
+
+class PublishNotReadyError(Exception):
+    """A manual master change was refused: the version can't be the master yet."""
 
 
 def point_master(version, *, manual=False):
@@ -139,6 +156,15 @@ def point_master(version, *, manual=False):
     with transaction.atomic():
         task = Task.objects.select_for_update().get(pk=version.task_id)
         publish = _active_publish_files(version).first()
+        if manual:
+            # judged under the lock, on fresh rows, not on what the caller saw earlier
+            status = Version.objects.values_list("publish_status", flat=True).get(pk=version.pk)
+            if status != "complete":
+                raise PublishNotReadyError("Only a completed version can become the master.")
+            if publish is None or publish.save_status != "copy_successful":
+                raise PublishNotReadyError(
+                    "The version's publish file has not been copied successfully."
+                )
         if publish is None:
             raise ValidationError("This version has no publish file to make master.")
 
@@ -260,12 +286,25 @@ def _resolve(task, *, role, ext, version_number=None, export_name="", suffix="")
     }
 
 
-def generate_path(version: Version, role, ext, export_name="", suffix=""):
-    """Thin wrapper over naming.resolve_path. All paths are relative to the project root_dir."""
+def generate_path(version, role, ext, export_name="", suffix="", *, task=None):
+    """
+    Thin wrapper over naming.resolve_path. All paths are relative to the project root_dir.
+
+    Exports are version-free: the version is optional and never reaches the path.
+    Every other role needs the version. `task` is only needed when there is no
+    version; given both, they must agree.
+    """
     if role == "wip":
         raise ValidationError("WIP paths come from commits; not supported yet")
     if role == "master":
         raise ValidationError("The master role is server-only and cannot be uploaded")
+    if version is None and task is None:
+        raise ValidationError("A version (or, for exports, a task) is required.")
+    if version is None and role != "export":
+        raise ValidationError(f"A version is required for the '{role}' role.")
+    if version is not None and task is not None and version.task_id != task.pk:
+        raise ValidationError("The version does not belong to the task.")
+    task_id = task.pk if task is not None else version.task_id
 
     ext = (ext or "").strip().lstrip(".").lower()
     if not ext or not FileType.objects.filter(
@@ -276,12 +315,12 @@ def generate_path(version: Version, role, ext, export_name="", suffix=""):
     export_name = clean_name_part(export_name, "export_name")
     suffix = clean_name_part(suffix, "suffix")
 
-    task = Task.objects.select_related(*TASK_RELATED).get(pk=version.task_id)
+    task = Task.objects.select_related(*TASK_RELATED).get(pk=task_id)
     return _resolve(
         task,
         role=role,
         ext=ext,
-        version_number=version.version,
+        version_number=None if role == "export" else version.version,
         export_name=export_name,
         suffix=suffix,
     )

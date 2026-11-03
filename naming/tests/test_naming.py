@@ -189,8 +189,9 @@ def test_export_name_in_folder_and_filename(rules, tasks):
     r = resolve_path(
         tasks["cut"], role="export", ext="abc", version_number=2, export_name="camera", rules=rules
     )
-    assert r.directory == "film/ep01/sq010/sh0100/anm/pub/v002/export/camera"
-    assert r.filename == "prj_ep01_sq010_sh0100_anm_camera_v002.abc"
+    # exports are version-free: no version in the folder or the file name
+    assert r.directory == "film/ep01/sq010/sh0100/anm/pub/export/camera"
+    assert r.filename == "prj_ep01_sq010_sh0100_anm_camera.abc"
 
 
 def test_export_without_export_name_is_an_error(rules, tasks):

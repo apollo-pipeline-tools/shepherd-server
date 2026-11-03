@@ -102,7 +102,7 @@ class Task(BaseModel):
     class Meta:
         constraints = [
             CheckConstraint(
-                check=(
+                condition=(
                     Q(cut_unit__isnull=False, asset_variation__isnull=True)
                     | Q(cut_unit__isnull=True, asset_variation__isnull=False)
                 ),

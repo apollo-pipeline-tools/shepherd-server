@@ -17,7 +17,7 @@
             "publish":  ["pub", "{version}", "{suffix?}"],
             "preview":  ["prv", "{version}", "{suffix?}"],
             "master":   ["master"],
-            "export":   ["{export_name}", "{version}", "{suffix?}"],
+            "export":   ["{export_name}"],
             "resource": ["{suffix}"]
         }
     },
@@ -38,7 +38,7 @@
             "publish": "pub/{version}",
             "preview": "prv",
             "master": "pub/master",
-            "export": "pub/{version}/export/{export_name}",
+            "export": "pub/export/{export_name}",
             "resource": "res"
         }
     }

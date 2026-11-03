@@ -41,7 +41,7 @@ def _upload(version, content=b"maya bytes", name="scene.ma", role="publish", **k
         file_type_name="ma",
         user=version.person,
         **kw,
-    )
+    )[0]
 
 
 @pytest.mark.django_db
@@ -206,10 +206,12 @@ def test_celery_mode_queues_task_on_commit(
     version, root = env
     settings.FILE_COPY_MODE = "celery"
     queued = []
-    monkeypatch.setattr("files.tasks.copy_to_production.delay", queued.append)
+    monkeypatch.setattr(
+        "files.tasks.copy_to_production.delay", lambda *args: queued.append(args)
+    )
     with django_capture_on_commit_callbacks(execute=True):
         f = _upload(version)
-    assert queued == [f.id]
+    assert queued == [(f.id, f.hash)]  # the hash the copy is for rides along
     assert not (root / f.path).exists()
 
 
