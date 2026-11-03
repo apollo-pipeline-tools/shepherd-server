@@ -19,7 +19,6 @@ def test_assign_self_requires_supervisor(api_client):
     response = api_client.post(
         reverse("task-assign", args=[task.id]),
         {"add": [str(user.id)]},
-        format="json",
     )
     assert response.status_code == status.HTTP_403_FORBIDDEN
     task.refresh_from_db()
@@ -35,7 +34,7 @@ def test_assign_others_requires_supervisor(api_client):
     task.cut_unit.project.team.set([user])
 
     response = api_client.post(
-        reverse("task-assign", args=[task.id]), {"add": [str(target.id)]}, format="json"
+        reverse("task-assign", args=[task.id]), {"add": [str(target.id)]}
     )
     print(response.content)
     assert response.status_code == status.HTTP_403_FORBIDDEN
@@ -52,7 +51,7 @@ def test_assign_others_succeeds_for_supervisor(api_client):
     task.cut_unit.project.team.set([supervisor])
 
     response = api_client.post(
-        reverse("task-assign", args=[task.id]), {"add": [str(target.id)]}, format="json"
+        reverse("task-assign", args=[task.id]), {"add": [str(target.id)]}
     )
     assert response.status_code == status.HTTP_200_OK
     task.refresh_from_db()
@@ -73,7 +72,6 @@ def test_assign_mixed_add_self_and_remove_other_requires_supervisor(api_client):
     response = api_client.post(
         reverse("task-assign", args=[task.id]),
         {"add": [str(user.id)], "remove": [str(other.id)]},
-        format="json",
     )
     assert response.status_code == status.HTTP_403_FORBIDDEN
 

@@ -1,10 +1,16 @@
 from rest_framework import serializers
 
-from core.serializers import ClientHiddenFieldsMixin
-from productions.models import Project, CutUnit, Asset, Variation
+from core.serializers import ClientHiddenFieldsMixin, NameFieldsMixin
+from productions.models import (
+    Asset,
+    CutUnit,
+    Project,
+    Variation,
+    cutunit_hierarchy_errors,
+)
 
 
-class ProjectSerializer(ClientHiddenFieldsMixin, serializers.ModelSerializer):
+class ProjectSerializer(NameFieldsMixin, ClientHiddenFieldsMixin, serializers.ModelSerializer):
     # server paths, internal metadata and staff ids are not for clients
     client_hidden_fields = ("root_dir", "render_dir", "storage_mode", "metadata", "team")
 
@@ -31,7 +37,7 @@ class ProjectSerializer(ClientHiddenFieldsMixin, serializers.ModelSerializer):
         read_only_fields = ["id"]
 
 
-class CutUnitSerializer(ClientHiddenFieldsMixin, serializers.ModelSerializer):
+class CutUnitSerializer(NameFieldsMixin, ClientHiddenFieldsMixin, serializers.ModelSerializer):
     client_hidden_fields = ("metadata",)
 
     class Meta:
@@ -51,8 +57,22 @@ class CutUnitSerializer(ClientHiddenFieldsMixin, serializers.ModelSerializer):
         ]
         read_only_fields = ["id"]
 
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        # model.clean() isn't run by DRF, so mirror it here (merge with the instance on PATCH)
+        def current(key):
+            return attrs[key] if key in attrs else getattr(self.instance, key, None)
 
-class AssetSerializer(ClientHiddenFieldsMixin, serializers.ModelSerializer):
+        project = current("project")
+        errors = cutunit_hierarchy_errors(
+            current("type"), current("parent"), project.pk if project else None
+        )
+        if errors:
+            raise serializers.ValidationError(errors)
+        return attrs
+
+
+class AssetSerializer(NameFieldsMixin, ClientHiddenFieldsMixin, serializers.ModelSerializer):
     client_hidden_fields = ("metadata",)
 
     class Meta:
@@ -69,10 +89,15 @@ class AssetSerializer(ClientHiddenFieldsMixin, serializers.ModelSerializer):
             "metadata",
         ]
         read_only_fields = ["id", "sequence"]
+        # sequence is server-assigned; DRF would otherwise run the
+        # (project, name, sequence) uniqueness check against its model default
+        validators = []
 
 
-class VariationSerializer(serializers.ModelSerializer):
+class VariationSerializer(NameFieldsMixin, serializers.ModelSerializer):
     class Meta:
         model = Variation
         fields = ["id", "head", "number", "name", "thumbnail", "cuts"]
         read_only_fields = ["id", "number", "cuts"]
+        # number is server-assigned; skip DRF's (head, number) uniqueness check
+        validators = []

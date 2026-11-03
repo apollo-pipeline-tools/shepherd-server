@@ -55,56 +55,56 @@ def test_project_list_open_fail_for_any_user_not_in_the_team(api_client):
 @pytest.mark.django_db
 def test_cutunit_rename_without_published_files_succeeds(api_client):
     admin = UserFactory(role=AdminRoleFactory())
-    cut_unit = CutUnitFactory(name="SH0100")
+    cut_unit = CutUnitFactory(name="sh0100")
     api_client.force_authenticate(user=admin)
 
     response = api_client.patch(
-        reverse("cutunit-detail", args=[cut_unit.id]), {"name": "SH0200"}
+        reverse("cutunit-detail", args=[cut_unit.id]), {"name": "sh0200"}
     )
     assert response.status_code == status.HTTP_200_OK
     cut_unit.refresh_from_db()
-    assert cut_unit.name == "SH0200"
+    assert cut_unit.name == "sh0200"
 
 
 @pytest.mark.django_db
 def test_cutunit_rename_with_published_files_returns_409(api_client):
     admin = UserFactory(role=AdminRoleFactory())
-    cut_unit = CutUnitFactory(name="SH0100")
+    cut_unit = CutUnitFactory(name="sh0100")
     task = TaskFactory(cut_unit=cut_unit)
     version = VersionFactory(task=task)
-    version.files.set([FileFactory(role="publish")])
+    version.files.set([FileFactory(role="publish", task=task)])
     api_client.force_authenticate(user=admin)
 
     response = api_client.patch(
-        reverse("cutunit-detail", args=[cut_unit.id]), {"name": "SH0200"}
+        reverse("cutunit-detail", args=[cut_unit.id]), {"name": "sh0200"}
     )
     assert response.status_code == status.HTTP_409_CONFLICT
     cut_unit.refresh_from_db()
-    assert cut_unit.name == "SH0100"
+    assert cut_unit.name == "sh0100"
 
 
 @pytest.mark.django_db
 def test_cutunit_rename_with_confirm_flag_succeeds_despite_published_files(api_client):
     admin = UserFactory(role=AdminRoleFactory())
-    cut_unit = CutUnitFactory(name="SH0100")
+    cut_unit = CutUnitFactory(name="sh0100")
     task = TaskFactory(cut_unit=cut_unit)
     version = VersionFactory(task=task)
-    version.files.set([FileFactory(role="publish")])
+    version.files.set([FileFactory(role="publish", task=task)])
     api_client.force_authenticate(user=admin)
 
     response = api_client.patch(
         reverse("cutunit-detail", args=[cut_unit.id]),
-        {"name": "SH0200", "confirm_rename": True},
+        {"name": "sh0200", "confirm_rename": True},
     )
     assert response.status_code == status.HTTP_200_OK
     cut_unit.refresh_from_db()
-    assert cut_unit.name == "SH0200"
+    assert cut_unit.name == "sh0200"
 
 
 @pytest.mark.django_db
 def test_cutunit_create_requires_supervisor(api_client):
     user = UserFactory(role=RoleFactory())
-    cut_unit = CutUnitFactory(name="SH0100")
+    cut_unit = CutUnitFactory(name="sh0100")
     project = ProjectFactory()
     api_client.force_authenticate(user=user)
 
@@ -112,7 +112,7 @@ def test_cutunit_create_requires_supervisor(api_client):
         reverse("cutunit-list"),
         {
             "project": str(project.id),
-            "name": "SH0300",
+            "name": "sh0300",
             "type": "shot",
             "start_frame": 1001,
             "end_frame": 1050,
@@ -132,7 +132,7 @@ def test_asset_sequence_auto_increments_on_same_name(api_client):
         reverse("asset-list"),
         {
             "project": str(project.id),
-            "name": "Potato",
+            "name": "potato",
             "type": str(asset_type.id),
         },
     )
@@ -140,13 +140,13 @@ def test_asset_sequence_auto_increments_on_same_name(api_client):
         reverse("asset-list"),
         {
             "project": str(project.id),
-            "name": "Potato",
+            "name": "potato",
             "type": str(asset_type.id),
         },
     )
 
-    assert first.data["sequence"] == 0
-    assert second.data["sequence"] == 1
+    assert first.data["sequence"] == 1
+    assert second.data["sequence"] == 2
 
 
 @pytest.mark.django_db
@@ -176,7 +176,7 @@ def test_variation_filter_by_asset_query_param(api_client):
     api_client.force_authenticate(user=admin)
 
     response = api_client.get(
-        reverse("variation-list"), {"asset": str(asset_a.id)}, format="json"
+        reverse("variation-list"), {"asset": str(asset_a.id)}
     )
     assert response.status_code == status.HTTP_200_OK
     # NOTE: assumes an unpaginated list response (plain list, no "results"

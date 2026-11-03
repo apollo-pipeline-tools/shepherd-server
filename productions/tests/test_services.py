@@ -12,9 +12,9 @@ def test_get_published_files_for_cutunit_returns_only_publish_and_master_roles()
     task = TaskFactory(cut_unit=cut_unit)
     version = VersionFactory(task=task)
 
-    publish_file = FileFactory(role="publish")
-    master_file = FileFactory(role="master")
-    wip_file = FileFactory(role="wip")
+    publish_file = FileFactory(role="publish", task=task)
+    master_file = FileFactory(role="master", task=task)
+    wip_file = FileFactory(role="wip", task=task)
     version.files.set([publish_file, master_file, wip_file])
 
     result = get_published_files_for_cutunit(cut_unit)
@@ -38,14 +38,16 @@ def test_get_published_files_for_cutunit_returns_all_versions():
     version1 = VersionFactory(task=task, version=1)
     version2 = VersionFactory(task=task, version=2)
 
-    publish_file1 = FileFactory(role="publish")
-    master_file1 = FileFactory(role="master")
-    wip_file1 = FileFactory(role="wip")
+    publish_file1 = FileFactory(role="publish", task=task)
+    master_file1 = FileFactory(role="master", task=task)
+    wip_file1 = FileFactory(role="wip", task=task)
     version1.files.set([publish_file1, master_file1, wip_file1])
 
-    publish_file2 = FileFactory(role="publish")
-    master_file2 = FileFactory(role="master")
-    wip_file2 = FileFactory(role="wip")
+    publish_file2 = FileFactory(role="publish", task=task)
+    master_file2 = FileFactory(
+        role="master", task=TaskFactory(cut_unit=cut_unit)  # one master per task
+    )
+    wip_file2 = FileFactory(role="wip", task=task)
     version2.files.set([publish_file2, master_file2, wip_file2])
 
     result = get_published_files_for_cutunit(cut_unit)

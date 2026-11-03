@@ -1,0 +1,45 @@
+{
+    "schema_version": 1,
+    "separator": "_",
+    "case": "lower",
+    "version_format": "v{:03d}",
+    "naming": {
+        "project": ["{code}"],
+        "entity": {
+            "lib": ["{name}{asset_number?}", "{variation}"],
+            "ep":  ["{name}"],
+            "seq": ["{episode?}", "{name}"],
+            "cut": ["{episode?}", "{sequence?}", "{name}"]
+        },
+        "task": ["{task_type}"],
+        "file": {
+            "wip":      ["wip", "{version}", "{suffix?}"],
+            "publish":  ["pub", "{version}", "{suffix?}"],
+            "preview":  ["prv", "{version}", "{suffix?}"],
+            "master":   ["master"],
+            "export":   ["{export_name}", "{version}", "{suffix?}"],
+            "resource": ["{suffix}"]
+        }
+    },
+    "structure": {
+        "project": {"main": []},
+        "entity": {
+            "lib": {
+                "prefix": ["library", "build"],
+                "main": ["{short_asset_type}", "{name}{asset_number?}", "{variation}"]
+            },
+            "ep":  {"prefix": ["film"], "main": ["{name}"], "suffix": ["_episode"]},
+            "seq": {"prefix": ["film"], "main": ["{episode?}", "{name}"], "suffix": ["_sequence"]},
+            "cut": {"prefix": ["film"], "main": ["{episode?}", "{sequence?}", "{name}"]}
+        },
+        "task": {"main": ["{task_type}"]},
+        "role": {
+            "wip": "wip",
+            "publish": "pub/{version}",
+            "preview": "prv",
+            "master": "pub/master",
+            "export": "pub/{version}/export/{export_name}",
+            "resource": "res"
+        }
+    }
+}

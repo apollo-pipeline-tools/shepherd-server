@@ -17,7 +17,14 @@ from datetime import timedelta
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
+NAMING_RULES_PATH = config(
+    "NAMING_RULES_PATH", default=str(BASE_DIR / "preferences" / "naming_rules.json")
+)
 
+# Uploads land in FILE_STAGING_ROOT, then are copied into each project's root_dir.
+# FILE_COPY_MODE: "inline" copies in the request (after commit); "celery" queues copy_to_production.
+FILE_STAGING_ROOT = config("FILE_STAGING_ROOT", default="/data/staging")
+FILE_COPY_MODE = config("FILE_COPY_MODE", default="inline")
 
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
@@ -50,6 +57,7 @@ INSTALLED_APPS = [
     "productions",
     "tasks",
     "files",
+    "naming",
 ]
 ASGI_APPLICATION = "shepherd.asgi.application"
 
@@ -96,6 +104,8 @@ REST_FRAMEWORK = {
         "rest_framework.filters.OrderingFilter",
     ],
     "DEFAULT_PAGINATION_CLASS": "core.pagination.StandardResultsPagination",
+    "TEST_REQUEST_DEFAULT_FORMAT": "json",
+    "EXCEPTION_HANDLER": "core.exceptions.exception_handler",
 }
 
 

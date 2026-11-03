@@ -17,8 +17,8 @@ def test_client_sees_only_publish_master_files_on_allowed_tasks(api_client):
     task = TaskFactory(cut_unit=CutUnitFactory(project=project), status=allowed_status)
     version = VersionFactory(task=task)
 
-    publish_file = FileFactory(role="publish")
-    wip_file = FileFactory(role="wip")
+    publish_file = FileFactory(role="publish", task=task)
+    wip_file = FileFactory(role="wip", task=task)
     version.files.set([publish_file, wip_file])
 
     api_client.force_authenticate(user=client_user)
@@ -38,7 +38,7 @@ def test_client_sees_no_files_from_non_client_allowed_task(api_client):
     blocked_status = TaskStatusFactory(is_client_allowed=False)
     task = TaskFactory(cut_unit=CutUnitFactory(project=project), status=blocked_status)
     version = VersionFactory(task=task)
-    publish_file = FileFactory(role="publish")
+    publish_file = FileFactory(role="publish", task=task)
     version.files.set([publish_file])
 
     api_client.force_authenticate(user=client_user)

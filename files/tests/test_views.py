@@ -1,8 +1,6 @@
 import pytest
 import uuid
 import hashlib
-import sys
-from unittest import mock
 
 
 from django.urls import reverse
@@ -12,7 +10,9 @@ from rest_framework import status
 from users.tests.factories import UserFactory
 from tasks.tests.factories import VersionFactory, TaskFactory
 from productions.tests.factories import CutUnitFactory
+from files.models import File
 from files.tests.factories import FileTypeFactory, FileFactory
+from tasks.tests.scenarios import shot_version
 
 
 @pytest.mark.django_db
@@ -69,45 +69,72 @@ def test_upload_missing_version_returns_404(api_client):
     assert response.status_code == status.HTTP_404_NOT_FOUND
 
 
-@pytest.mark.django_db
-def test_upload_returns_existing_file_on_dedup_hit(api_client, settings, tmp_path):
-    settings.FILE_STAGING_ROOT = str(tmp_path)
+@pytest.fixture
+def upload_env(api_client, settings, tmp_path):
+    settings.FILE_STAGING_ROOT = str(tmp_path / "staging")
+    settings.FILE_COPY_MODE = "inline"
+    version = shot_version(root_dir=str(tmp_path / "prj"))
     user = UserFactory()
-    FileTypeFactory(name="ma")
-    version = VersionFactory(task=TaskFactory(cut_unit=CutUnitFactory()))
-    content = b"dedup me"
-    file_hash = hashlib.sha256(content).hexdigest()
-    target_path = str(tmp_path / "prod" / "scene.ma")
-    existing = FileFactory(
-        path=target_path,
-        hash=file_hash,
-        upload_status="uploaded",
-        project=version.task.cut_unit.project,
+    version.task.project.team.add(user)
+    api_client.force_authenticate(user=user)
+    return version
+
+
+def _post_upload(api_client, version, content=b"dedup me", name="scene.ma", **extra):
+    return api_client.post(
+        reverse("file-upload"),
+        {
+            "version_id": str(version.id),
+            "role": "publish",
+            "file_type_name": "ma",
+            "hash": hashlib.sha256(content).hexdigest(),
+            "file": SimpleUploadedFile(name, content),
+            **extra,
+        },
+        format="multipart",
     )
 
-    fake_naming = mock.MagicMock()
-    fake_naming.generate_filename.return_value = "scene.ma"
-    fake_naming.generate_folder_path.return_value = target_path
 
-    api_client.force_authenticate(user=user)
-    version.task.cut_unit.project.team.add(user)
-    with mock.patch.dict(
-        sys.modules, {"utils": mock.MagicMock(), "utils.naming": fake_naming}
-    ):
-        response = api_client.post(
-            reverse("file-upload"),
-            {
-                "version_id": str(version.id),
-                "role": "publish",
-                "file_type_name": "ma",
-                "hash": file_hash,
-                "file": SimpleUploadedFile("scene.ma", content),
-            },
-            format="multipart",
-        )
+@pytest.mark.django_db
+def test_upload_stores_relative_path_and_project(api_client, upload_env):
+    response = _post_upload(api_client, upload_env, suffix="Diffuse")
+    assert response.status_code == status.HTTP_201_CREATED, response.json()
+    assert not response.data["path"].startswith("/")
+    assert response.data["suffix"] == "diffuse"
+    assert response.data["name"].endswith("_diffuse.ma")
+    assert File.objects.get(pk=response.data["id"]).project == upload_env.task.project
 
-    assert response.status_code == status.HTTP_201_CREATED
-    assert response.data["id"] == str(existing.id)
+
+@pytest.mark.django_db
+def test_upload_returns_existing_file_on_dedup_hit(api_client, upload_env):
+    first = _post_upload(api_client, upload_env)
+    second = _post_upload(api_client, upload_env)
+    assert second.status_code == status.HTTP_201_CREATED
+    assert second.data["id"] == first.data["id"]
+
+
+@pytest.mark.django_db
+def test_upload_same_path_different_hash_returns_409(api_client, upload_env):
+    first = _post_upload(api_client, upload_env, content=b"one")
+    response = _post_upload(api_client, upload_env, content=b"two")
+    assert response.status_code == status.HTTP_409_CONFLICT
+    body = response.json()
+    assert body["code"] == "path_conflict"
+    assert body["existing_file"] == first.data["id"]
+    assert body["detail"]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("role", ["wip", "master"])
+def test_upload_rejects_wip_and_master_roles(api_client, upload_env, role):
+    response = _post_upload(api_client, upload_env, role=role)
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+
+
+@pytest.mark.django_db
+def test_upload_bad_suffix_returns_400(api_client, upload_env):
+    response = _post_upload(api_client, upload_env, suffix="a b")
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
 
 
 @pytest.mark.django_db
@@ -157,7 +184,6 @@ def test_annotation_create_and_retrieve(api_client):
             "file": str(file_obj.id),
             "annotations": {"frame_10": "circle drawn here"},
         },
-        format="json",
     )
     assert create.status_code == status.HTTP_201_CREATED
 

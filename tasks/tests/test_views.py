@@ -1,9 +1,9 @@
-import sys
 import pytest
-from unittest import mock
 from django.urls import reverse
 from rest_framework import status
+from naming import resolve_path
 from tasks.models import Version, Comment, CheckList
+from tasks.tests.scenarios import shot_version
 from tasks.tests.factories import (
     TaskFactory,
     VersionFactory,
@@ -88,7 +88,6 @@ def test_task_assign_adds_and_removes_users(api_client):
             "add": [str(to_add.id)],
             "remove": [str(already_assigned.id)],
         },
-        format="json",
     )
 
     assert response.status_code == status.HTTP_200_OK
@@ -211,7 +210,6 @@ def test_publish_links_uploaded_files_and_marks_complete(api_client):
             "version_id": str(version.id),
             "file_ids": [str(f1.id)],
         },
-        format="json",
     )
     assert response.status_code == status.HTTP_200_OK
     assert response.data["publish_status"] == "complete"
@@ -259,7 +257,6 @@ def test_publish_with_idempotency_key_returns_same_result_on_retry(api_client):
             ],
         },
         HTTP_IDEMPOTENCY_KEY=key,
-        format="json",
     )
     second = api_client.post(
         reverse("task-publish", args=[task.id]),
@@ -270,7 +267,6 @@ def test_publish_with_idempotency_key_returns_same_result_on_retry(api_client):
             ],
         },
         HTTP_IDEMPOTENCY_KEY=key,
-        format="json",
     )
     assert first.status_code == status.HTTP_200_OK
     assert second.status_code == status.HTTP_200_OK
@@ -297,7 +293,6 @@ def test_idempotency_key_does_not_cache_a_failed_response(api_client):
             "file_ids": [str(f1.id)],
         },
         HTTP_IDEMPOTENCY_KEY=key,
-        format="json",
     )
     f1.save_status = "copy_successful"
     f1.upload_status = "uploaded"
@@ -311,62 +306,84 @@ def test_idempotency_key_does_not_cache_a_failed_response(api_client):
             ],
         },
         HTTP_IDEMPOTENCY_KEY=key,
-        format="json",
     )
     assert response.status_code == status.HTTP_409_CONFLICT
     assert second.status_code == status.HTTP_200_OK
 
 
-@pytest.mark.django_db
-def test_generate_path_action_returns_name_and_path(api_client):
-    """
-    utils.naming's real interface hasn't been verified against this
-    codebase (flagged when core.services.generate_path was written), so
-    it's mocked entirely via sys.modules injection. This only confirms
-    the action correctly delegates to the service and returns its result
-    -- not that the real naming service produces correct paths.
-    """
-    user = UserFactory()
-    task = TaskFactory(cut_unit=CutUnitFactory())
-    version = VersionFactory(task=task)
-    api_client.force_authenticate(user=user)
-    task.cut_unit.project.team.set([user])
-
-    fake_naming = mock.MagicMock()
-    fake_naming.generate_filename.return_value = "APL_test_v001.ma"
-    fake_naming.generate_folder_path.return_value = "/projects/APL/test/v001/"
-
-    with mock.patch.dict(
-        sys.modules, {"utils": mock.MagicMock(), "utils.naming": fake_naming}
-    ):
-        response = api_client.post(
-            reverse("task-generate-path-action", args=[task.id]),
-            {"version_id": str(version.id), "role": "publish", "file_type": "ma"},
-        )
-
-    assert response.status_code == status.HTTP_200_OK
-    assert response.data["name"] == "APL_test_v001.ma"
-    assert response.data["path"] == "/projects/APL/test/v001/"
-
-
-@pytest.mark.django_db
-def test_generate_path_action_requires_export_name_for_export_role(api_client):
-    user = UserFactory()
-    task = TaskFactory(cut_unit=CutUnitFactory())
-    version = VersionFactory(task=task)
-    api_client.force_authenticate(user=user)
-    task.cut_unit.project.team.set([user])
-
-    # fails before reaching utils.naming, so no mocking needed here
-    response = api_client.post(
+def _gen(api_client, task, version, **data):
+    return api_client.post(
         reverse("task-generate-path-action", args=[task.id]),
-        {
-            "version_id": str(version.id),
-            "role": "export",
-            "file_type": "ma",
-        },
+        {"version_id": str(version.id), **data},
     )
-    assert response.status_code == status.HTTP_400_BAD_REQUEST
+
+
+@pytest.fixture
+def gen_setup(api_client):
+    version = shot_version()
+    user = UserFactory()
+    api_client.force_authenticate(user=user)
+    version.task.project.team.set([user])
+    return version.task, version
+
+
+@pytest.mark.django_db
+def test_generate_path_action_returns_relative_name_directory_and_path(
+    api_client, gen_setup
+):
+    task, version = gen_setup
+    response = _gen(api_client, task, version, role="publish", file_type="MA")
+    assert response.status_code == status.HTTP_200_OK
+    expected = resolve_path(
+        task, role="publish", ext="ma", version_number=version.version
+    )
+    assert response.data == {
+        "name": expected.filename,
+        "directory": expected.directory,
+        "path": expected.path,
+    }
+    assert not response.data["path"].startswith("/")
+    assert response.data["path"] == f"{response.data['directory']}/{response.data['name']}"
+    assert "prj" in response.data["name"] and "sh010" in response.data["path"]
+
+
+@pytest.mark.django_db
+def test_generate_path_action_passes_suffix_and_export_name(api_client, gen_setup):
+    task, version = gen_setup
+    r = _gen(api_client, task, version, role="publish", file_type="ma", suffix="Diffuse")
+    assert r.status_code == status.HTTP_200_OK
+    assert r.data["name"].endswith("_diffuse.ma")
+    r = _gen(
+        api_client, task, version, role="export", file_type="ma", export_name="camera"
+    )
+    assert r.status_code == status.HTTP_200_OK
+    assert "camera" in r.data["path"]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"role": "wip", "file_type": "ma"},
+        {"role": "master", "file_type": "ma"},
+        {"role": "publish", "file_type": "xyz"},
+        {"role": "publish", "file_type": ""},
+        {"role": "export", "file_type": "ma"},  # export_name is required by the rules
+        {"role": "publish", "file_type": "ma", "suffix": "bad name"},
+        {"role": "export", "file_type": "ma", "export_name": "../x"},
+    ],
+)
+def test_generate_path_action_rejects_bad_input(api_client, gen_setup, data):
+    task, version = gen_setup
+    assert _gen(api_client, task, version, **data).status_code == 400
+
+
+@pytest.mark.django_db
+def test_generate_path_action_version_of_another_task_is_404(api_client, gen_setup):
+    task, _ = gen_setup
+    other = VersionFactory(task=TaskFactory(cut_unit=task.cut_unit))
+    response = _gen(api_client, task, other, role="publish", file_type="ma")
+    assert response.status_code == status.HTTP_404_NOT_FOUND
 
 
 @pytest.mark.django_db

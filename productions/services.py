@@ -12,13 +12,12 @@ def remove_person_from_team(project: Project, user: User):
 
 def get_published_files_for_cutunit(cut_unit):
     """
-    Files with role publish/master reachable from this cut unit's tasks'
-    versions.
+    Files with role publish/master belonging to this cut unit's tasks.
     """
     from files.models import File
 
     return File.objects.filter(
-        versions__task__cut_unit=cut_unit,
+        task__cut_unit=cut_unit,
         role__in=["publish", "master"],
     ).distinct()
 

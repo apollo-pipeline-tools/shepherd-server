@@ -1,4 +1,23 @@
+from rest_framework import serializers
+
+from core.fields import NameField
 from core.services import scope_queryset
+
+
+class NameSerializerField(serializers.CharField):
+    """Lowercases before validators run, so the API stores and returns lowercase."""
+
+    def to_internal_value(self, data):
+        return super().to_internal_value(data).lower()
+
+
+class NameFieldsMixin:
+    """Maps core.fields.NameField to NameSerializerField on a ModelSerializer."""
+
+    serializer_field_mapping = {
+        **serializers.ModelSerializer.serializer_field_mapping,
+        NameField: NameSerializerField,
+    }
 
 
 class ScopedRelatedFieldsMixin:

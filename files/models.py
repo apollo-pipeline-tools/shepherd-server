@@ -1,5 +1,6 @@
 import uuid
 from django.db import models
+from django.db.models import Q
 from django.core.exceptions import ValidationError
 from core.models import BaseModel
 
@@ -44,6 +45,10 @@ class File(BaseModel):
     ]
     role = models.CharField(max_length=20, choices=ROLE_CHOICES)
 
+    # The naming inputs this path was built from (stored: rules may change later)
+    suffix = models.CharField(max_length=100, blank=True)
+    export_name = models.CharField(max_length=100, blank=True)
+
     STORAGE_MODES = [
         ("local", "Local"),
         ("server", "Server"),
@@ -80,6 +85,20 @@ class File(BaseModel):
         related_name="files",
     )
 
+    # Every file belongs to exactly one task (masters and publishes alike)
+    task = models.ForeignKey(
+        "tasks.Task", on_delete=models.PROTECT, related_name="files"
+    )
+
+    # For a master: the publish file it was copied from
+    source = models.ForeignKey(
+        "self",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="derived",
+    )
+
     uploaded_by = models.ForeignKey(
         "users.User",
         on_delete=models.SET_NULL,
@@ -100,6 +119,20 @@ class File(BaseModel):
     sheet_path = models.FileField(upload_to="previews/sheets/", null=True, blank=True)
 
     last_modified = models.FloatField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["project", "path"],
+                condition=Q(deleted_at__isnull=True),
+                name="unique_active_file_path_per_project",
+            ),
+            models.UniqueConstraint(
+                fields=["task"],
+                condition=Q(role="master", deleted_at__isnull=True),
+                name="one_active_master_per_task",
+            ),
+        ]
 
     @property
     def rank(self):

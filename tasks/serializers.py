@@ -3,6 +3,7 @@ from rest_framework import serializers
 from core.serializers import (
     ClientHiddenFieldsMixin,
     ImmutableFieldsMixin,
+    NameFieldsMixin,
     ScopedRelatedFieldsMixin,
 )
 from tasks.models import (
@@ -24,7 +25,7 @@ class PriorityLevelSerializer(serializers.ModelSerializer):
         read_only_fields = ["id"]
 
 
-class TaskTypeSerializer(serializers.ModelSerializer):
+class TaskTypeSerializer(NameFieldsMixin, serializers.ModelSerializer):
     class Meta:
         model = TaskType
         fields = [

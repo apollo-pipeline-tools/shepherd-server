@@ -1,5 +1,6 @@
 from django.db import models
 from django.db.models import Q, CheckConstraint
+from core.fields import NameField
 from core.models import BaseModel
 from django.core.exceptions import ValidationError
 
@@ -19,7 +20,7 @@ class TaskType(BaseModel):
     """Defines a category of work (e.g. Modeling, Animation)."""
 
     name = models.TextField()
-    short_name = models.TextField()
+    short_name = NameField()
     color = models.CharField(max_length=7)
     department = models.ForeignKey(
         "users.Department", on_delete=models.CASCADE, related_name="task_types"

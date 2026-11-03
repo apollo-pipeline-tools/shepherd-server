@@ -1,12 +1,15 @@
-from django.db import models
+from django.core.exceptions import ValidationError
+from django.db import models, transaction
+from django.db.models import Max
 
+from core.fields import NameField
 from core.models import BaseModel
 from users.models import User
 
 
 class Project(BaseModel):
     name = models.TextField()
-    code = models.CharField(max_length=50, unique=True)
+    code = NameField(max_length=50, unique=True)
 
     PRODUCTION_TYPES = [
         ("film", "Film"),
@@ -61,7 +64,7 @@ class Project(BaseModel):
 
 class AssetType(BaseModel):
     name = models.TextField()
-    short_name = models.TextField()
+    short_name = NameField()
     icon = models.ImageField(upload_to="asset_types/", null=True, blank=True)
 
     def __str__(self):
@@ -69,7 +72,7 @@ class AssetType(BaseModel):
 
 
 class Entity(BaseModel):
-    name = models.TextField()
+    name = NameField()
     parent = models.ForeignKey(
         "self",
         on_delete=models.SET_NULL,
@@ -88,6 +91,33 @@ class Entity(BaseModel):
         abstract = True
 
 
+ALLOWED_PARENT_TYPES = {
+    "episode": (None,),
+    "sequence": (None, "episode"),
+    "shot": (None, "episode", "sequence"),
+}
+
+
+def cutunit_hierarchy_errors(type, parent, project_id):
+    """{field: message} for an invalid episode/sequence/shot placement; {} if fine.
+
+    Shared by CutUnit.clean() and CutUnitSerializer.validate().
+    """
+    errors = {}
+    if parent is None:
+        return errors
+    allowed = ALLOWED_PARENT_TYPES.get(type)
+    if allowed is not None and parent.type not in allowed:
+        errors["parent"] = {
+            "episode": "An episode cannot have a parent.",
+            "sequence": "A sequence's parent must be an episode (or none).",
+            "shot": "A shot's parent must be an episode or a sequence (or none).",
+        }[type]
+    elif project_id is not None and parent.project_id != project_id:
+        errors["parent"] = "Parent must belong to the same project."
+    return errors
+
+
 class CutUnit(Entity):
     """
     Represents structural units in film/TV production (Episode, Sequence, Shot).
@@ -103,6 +133,12 @@ class CutUnit(Entity):
     location = models.TextField(blank=True)
     start_frame = models.IntegerField(default=0)
     end_frame = models.IntegerField(default=1)
+
+    def clean(self):
+        super().clean()
+        errors = cutunit_hierarchy_errors(self.type, self.parent, self.project_id)
+        if errors:
+            raise ValidationError(errors)
 
     @property
     def duration(self):
@@ -121,7 +157,7 @@ class CutUnit(Entity):
         }.get(self.type, "cut")
 
     @property
-    def epiosde(self):
+    def episode(self):
         """Recursively resolves parent episode name for naming tokens."""
         if self.type == "episode":
             return self.name
@@ -155,7 +191,7 @@ class Asset(Entity):
     type = models.ForeignKey(AssetType, on_delete=models.PROTECT, related_name="assets")
     sequence = models.IntegerField(
         default=0,
-        help_text="Sequence integer disambiguates assets sharing the same base name.",
+        help_text="1-based; disambiguates assets sharing a name in a project. Assigned on create.",
     )
 
     @property
@@ -163,14 +199,30 @@ class Asset(Entity):
         """Token mapping for Naming Service (always 'lib')."""
         return "lib"
 
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["project", "name", "sequence"],
+                name="unique_asset_project_name_sequence",
+            )
+        ]
+
     def save(self, *args, **kwargs):
-        """Auto-increments sequence number for same-named assets in projects"""
-        if self._state.adding and self.sequence == 0:
-            existing_count = Asset.objects.filter(
-                project=self.project, name__iexact=self.name
-            ).count()
-            self.sequence = existing_count
-        super().save(*args, **kwargs)
+        """
+        On create, assign sequence = 1 + highest sequence among same-named assets
+        in the project, soft-deleted ones included so numbers are never reused.
+        The Project row is locked so concurrent creates serialise.
+        """
+        if not self._state.adding:
+            return super().save(*args, **kwargs)
+        self.name = (self.name or "").strip().lower()
+        with transaction.atomic():
+            Project.objects.select_for_update().get(pk=self.project_id)
+            highest = Asset.objects.filter(
+                project_id=self.project_id, name=self.name
+            ).aggregate(m=Max("sequence"))["m"]
+            self.sequence = (highest or 0) + 1
+            super().save(*args, **kwargs)
 
     def __str__(self):
         return f"{self.name}_{self.sequence:02d} | {self.type}"
@@ -184,11 +236,18 @@ class Variation(BaseModel):
 
     head = models.ForeignKey(Asset, on_delete=models.CASCADE, related_name="variations")
     number = models.PositiveIntegerField(default=1)
-    name = models.CharField(max_length=100, default="main")
+    name = NameField(default="main")
     thumbnail = models.ImageField(upload_to="variations/", null=True, blank=True)
 
     # Track which CutUnits use this specific variation
     cuts = models.ManyToManyField(CutUnit, related_name="variations", blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["head", "number"], name="unique_variation_head_number"
+            )
+        ]
 
     @property
     def variation(self):
@@ -206,14 +265,20 @@ class Variation(BaseModel):
         return self.head.type.short_name if self.head and self.head.type else ""
 
     def save(self, *args, **kwargs):
-        """Auto-increments variation number per asset on creation."""
-        if self._state.adding and self.number == 1:
-            last_var = (
-                Variation.objects.filter(head=self.head).order_by("-number").first()
-            )
-            if last_var:
-                self.number = last_var.number + 1
-        super().save(*args, **kwargs)
+        """
+        On create, assign number = 1 + highest number among the head's variations,
+        soft-deleted ones included. The head Asset row is locked so concurrent
+        creates serialise.
+        """
+        if not self._state.adding:
+            return super().save(*args, **kwargs)
+        with transaction.atomic():
+            Asset.objects.select_for_update().get(pk=self.head_id)
+            highest = Variation.objects.filter(head_id=self.head_id).aggregate(
+                m=Max("number")
+            )["m"]
+            self.number = (highest or 0) + 1
+            super().save(*args, **kwargs)
 
     def __str__(self):
         return f"{self.head.name} - {self.name} ({self.variation})"

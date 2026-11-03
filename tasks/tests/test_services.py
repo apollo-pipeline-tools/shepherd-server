@@ -6,13 +6,14 @@ import time
 from django.core.exceptions import ValidationError
 from django.db import connection
 from django.db.utils import IntegrityError
+from naming import NamingError
+from tasks.tests.scenarios import shot_version
 from tasks.services import (
     reserve_commit,
     finalize_publish,
     assign_task,
     reserve_version,
     generate_path,
-    create_commit,
 )
 from tasks.tests.factories import (
     TaskFactory,
@@ -106,24 +107,24 @@ def test_reserve_version_counters_are_independent_per_task():
 
 
 @pytest.mark.django_db
-def test_create_commit_first_commit_is_number_one():
+def test_reserve_commit_first_commit_is_number_one():
     task = TaskFactory(cut_unit=CutUnitFactory())
     person = UserFactory()
-    commit = create_commit(task, person, message="rough blocking")
+    commit = reserve_commit(task, person, message="rough blocking")
     assert commit.number == 1
 
 
 @pytest.mark.django_db
-def test_create_commit_increments_from_last():
+def test_reserve_commit_increments_from_last():
     task = TaskFactory(cut_unit=CutUnitFactory())
     person = UserFactory()
-    create_commit(task, person)
-    second = create_commit(task, person)
+    reserve_commit(task, person)
+    second = reserve_commit(task, person)
     assert second.number == 2
 
 
 @pytest.mark.django_db(transaction=True)
-def test_create_commit_concurrent_calls_never_collide():
+def test_reserve_commit_concurrent_calls_never_collide():
     task = TaskFactory(cut_unit=CutUnitFactory())
     person = UserFactory()
     n = 10
@@ -160,13 +161,14 @@ def test_create_commit_concurrent_calls_never_collide():
 def test_finalize_publish_links_files_and_marks_complete():
     task = TaskFactory(cut_unit=CutUnitFactory())
     version = VersionFactory(task=task, publish_status="pending")
-    f1 = FileFactory(upload_status="uploaded", save_status="copy_successful", project=task.cut_unit.project)
-    f2 = FileFactory(upload_status="uploaded", save_status="copy_successful", project=task.cut_unit.project)
+    f1 = FileFactory(upload_status="uploaded", save_status="copy_successful", project=task.cut_unit.project, task=task)
+    f2 = FileFactory(role="preview", upload_status="uploaded", save_status="copy_successful", project=task.cut_unit.project, task=task)
 
     result = finalize_publish(version, [f1.id, f2.id])
 
     assert result.publish_status == "complete"
-    assert set(result.files.all()) == {f1, f2}
+    # the task's master is linked to the version too; it isn't part of what was published
+    assert set(result.files.exclude(role="master")) == {f1, f2}
     # for file in result.files.all():
     #     os.remove(file.path)
 
@@ -175,7 +177,7 @@ def test_finalize_publish_links_files_and_marks_complete():
 def test_finalize_publish_rejects_files_not_uploaded():
     task = TaskFactory(cut_unit=CutUnitFactory())
     version = VersionFactory(task=task, publish_status="pending")
-    f1 = FileFactory(upload_status="uploading", save_status="pending", project=task.cut_unit.project)
+    f1 = FileFactory(upload_status="uploading", save_status="pending", project=task.cut_unit.project, task=task)
 
     with pytest.raises(ValidationError):
         finalize_publish(version, [f1.id])
@@ -187,7 +189,7 @@ def test_finalize_publish_rejects_files_not_copied_to_production():
     version = VersionFactory(task=task, publish_status="pending")
     # uploaded, but the staging->production copy hasn't finished -- this is
     # the exact bug the save_status check was added to catch
-    f1 = FileFactory(upload_status="uploaded", save_status="pending", project=task.cut_unit.project)
+    f1 = FileFactory(upload_status="uploaded", save_status="pending", project=task.cut_unit.project, task=task)
 
     with pytest.raises(ValidationError):
         finalize_publish(version, [f1.id])
@@ -205,22 +207,22 @@ def test_finalize_publish_rejects_nonexistent_file_ids():
 def test_finalize_publish_repeated_call_same_files_is_noop():
     task = TaskFactory(cut_unit=CutUnitFactory())
     version = VersionFactory(task=task, publish_status="pending")
-    f1 = FileFactory(upload_status="uploaded", save_status="copy_successful", project=task.cut_unit.project)
+    f1 = FileFactory(upload_status="uploaded", save_status="copy_successful", project=task.cut_unit.project, task=task)
 
     first = finalize_publish(version, [f1.id])
     second = finalize_publish(version, [f1.id])
 
     assert first.publish_status == "complete"
     assert second.publish_status == "complete"
-    assert set(second.files.all()) == {f1}
+    assert set(second.files.exclude(role="master")) == {f1}
 
 
 @pytest.mark.django_db
 def test_finalize_publish_repeated_call_different_files_raises():
     task = TaskFactory(cut_unit=CutUnitFactory())
     version = VersionFactory(task=task, publish_status="pending")
-    f1 = FileFactory(upload_status="uploaded", save_status="copy_successful", project=task.cut_unit.project)
-    f2 = FileFactory(upload_status="uploaded", save_status="copy_successful", project=task.cut_unit.project)
+    f1 = FileFactory(upload_status="uploaded", save_status="copy_successful", project=task.cut_unit.project, task=task)
+    f2 = FileFactory(upload_status="uploaded", save_status="copy_successful", project=task.cut_unit.project, task=task)
 
     finalize_publish(version, [f1.id])
 
@@ -229,10 +231,37 @@ def test_finalize_publish_repeated_call_different_files_raises():
 
 
 @pytest.mark.django_db
-def test_generate_path_requires_export_name_for_export_role():
-    task = TaskFactory(cut_unit=CutUnitFactory())
-    version = VersionFactory(task=task)
-    # fails validation before ever reaching the utils.naming import, so
-    # this doesn't need that module mocked
+def test_generate_path_returns_name_directory_path():
+    version = shot_version(version=3)
+    result = generate_path(version, role="publish", ext=".MA", suffix="Diffuse")
+    assert set(result) == {"name", "directory", "path"}
+    assert result["path"] == f"{result['directory']}/{result['name']}"
+    assert "_v003_" in result["name"] and result["name"].endswith("_diffuse.ma")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("role", ["wip", "master"])
+def test_generate_path_refuses_wip_and_master(role):
     with pytest.raises(ValidationError):
-        generate_path(version, role="export", file_type="ma", export_name=None)
+        generate_path(shot_version(), role=role, ext="ma")
+
+
+@pytest.mark.django_db
+def test_generate_path_unsupported_extension():
+    with pytest.raises(ValidationError, match="unsupported extension 'exe'"):
+        generate_path(shot_version(), role="publish", ext="exe")
+
+
+@pytest.mark.django_db
+def test_generate_path_validates_suffix_and_export_name():
+    version = shot_version()
+    with pytest.raises(ValidationError):
+        generate_path(version, role="publish", ext="ma", suffix="a b")
+    with pytest.raises(ValidationError):
+        generate_path(version, role="export", ext="ma", export_name="con")
+
+
+@pytest.mark.django_db
+def test_generate_path_export_without_export_name_is_a_naming_error():
+    with pytest.raises(NamingError):
+        generate_path(shot_version(), role="export", ext="ma")

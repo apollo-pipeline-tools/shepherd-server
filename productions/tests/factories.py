@@ -9,7 +9,7 @@ class ProjectFactory(DjangoModelFactory):
         model = Project
 
     name = factory.Sequence(lambda n: f"Project {n}")
-    code = factory.Sequence(lambda n: f"Project {n}")
+    code = factory.Sequence(lambda n: f"project-{n}")
     production_type = "film"
     status = "open"
     root_dir = "/projects/test"

@@ -21,10 +21,14 @@ class FileSerializer(serializers.ModelSerializer):
             "hash",
             "type",
             "role",
+            "suffix",
+            "export_name",
             "storage_mode",
             "upload_status",
             "save_status",
             "uploaded_by",
+            "task",
+            "source",
         ]
         read_only_fields = fields  # It's entirely read only because the record is created using the upload_file method
 

@@ -46,7 +46,7 @@ class ActionViewSet(viewsets.GenericViewSet):
 
 def _request(data, key=None, user=None):
     headers = {"HTTP_IDEMPOTENCY_KEY": key} if key else {}
-    req = factory.post("/fake/", data, format="json", **headers)
+    req = factory.post("/fake/", data, **headers)
     if user:
         force_authenticate(req, user=user)
     return req

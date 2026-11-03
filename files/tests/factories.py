@@ -3,6 +3,8 @@ import factory
 from factory.django import DjangoModelFactory
 
 from files.models import FileType, File
+from productions.tests.factories import CutUnitFactory
+from tasks.tests.factories import TaskFactory
 
 
 class FileTypeFactory(DjangoModelFactory):
@@ -24,6 +26,8 @@ class FileFactory(DjangoModelFactory):
     size = 1024
     hash = factory.Sequence(lambda n: f"hash{n}")
     type = factory.SubFactory(FileTypeFactory)
+    task = factory.SubFactory(TaskFactory, cut_unit=factory.SubFactory(CutUnitFactory))
+    project = factory.SelfAttribute("task.cut_unit.project")
     role = "publish"
     storage_mode = "server"
     upload_status = "uploaded"

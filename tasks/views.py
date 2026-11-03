@@ -15,6 +15,7 @@ from core.permissions import (
     IsAuthorOrModerator,
 )
 from core.services import scope_queryset
+from files.serializers import FileSerializer
 from tasks.models import (
     CheckList,
     Comment,
@@ -39,6 +40,7 @@ from tasks.services import (
     assign_task,
     finalize_publish,
     generate_path,
+    point_master,
     reserve_commit,
     reserve_version,
     subscribe_multiple_users,
@@ -138,6 +140,7 @@ class TaskViewSet(viewsets.ModelViewSet):
         "watch": "staff",
         "generate_path_action": "staff",
         "publish": "staff",
+        "master": "supervisor",
     }
 
     @action(detail=True, methods=["post"])
@@ -182,15 +185,13 @@ class TaskViewSet(viewsets.ModelViewSet):
         version = get_object_or_404(
             Version, pk=request.data.get("version_id"), task=task
         )
-        try:
-            result = generate_path(
-                version=version,
-                role=request.data.get("role"),
-                file_type=request.data.get("file_type"),
-                export_name=request.data.get("export_name"),
-            )
-        except ValidationError as e:
-            return Response({"detail": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+        result = generate_path(
+            version=version,
+            role=request.data.get("role"),
+            ext=request.data.get("file_type"),
+            export_name=request.data.get("export_name"),
+            suffix=request.data.get("suffix"),
+        )
         return Response(result)
 
     @action(detail=True, methods=["post"])
@@ -205,6 +206,29 @@ class TaskViewSet(viewsets.ModelViewSet):
         except ValidationError as e:
             return Response({"detail": str(e)}, status=status.HTTP_409_CONFLICT)
         return Response(VersionSerializer(version).data)
+
+    @action(detail=True, methods=["post"])
+    def master(self, request, pk=None):
+        """Roll the task's master back (or forward) to a chosen published version."""
+        task = self.get_object()
+        version = get_object_or_404(
+            Version, pk=request.data.get("version_id"), task=task
+        )
+        if version.publish_status != "complete":
+            return Response(
+                {"detail": "Only a completed version can become the master."},
+                status=status.HTTP_409_CONFLICT,
+            )
+        publish = version.files.filter(
+            role="publish", deleted_at__isnull=True
+        ).first()
+        if publish is None or publish.save_status != "copy_successful":
+            return Response(
+                {"detail": "The version's publish file has not been copied successfully."},
+                status=status.HTTP_409_CONFLICT,
+            )
+        master = point_master(version, manual=True)
+        return Response(FileSerializer(master).data)
 
 
 class VersionViewSet(

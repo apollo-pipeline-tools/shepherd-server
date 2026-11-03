@@ -1,11 +1,9 @@
 from argparse import Action
 
-from django.core.exceptions import ValidationError as DjangoValidationError
 from django.shortcuts import get_object_or_404
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import mixins, permissions, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.response import Response
 
 from core.filters import AccessScopeFilterBackend
@@ -18,7 +16,7 @@ from files.serializers import (
     FileTypeSerializer,
     LinkFileSerializer,
 )
-from files.services import upload_file
+from files.services import PathConflictError, PublishExistsError, upload_file
 from tasks.models import Version
 from tasks.views import VersionViewSet
 
@@ -49,12 +47,12 @@ class FileViewSet(
     filter_backends = [DjangoFilterBackend, AccessScopeFilterBackend]
     filterset_fields = ["type", "role", "upload_status"]
     client_project_lookup_paths = [
-        "versions__task__cut_unit__project",
-        "versions__task__asset_variation__head__project",
+        "task__cut_unit__project",
+        "task__asset_variation__head__project",
     ]
     client_extra_filter = {
         "role__in": ["publish", "master"],
-        "versions__task__status__is_client_allowed": True,
+        "task__status__is_client_allowed": True,
     }
     action_tiers = {
         "list": "any",
@@ -83,11 +81,27 @@ class FileViewSet(
                 file_type_name=request.data.get("file_type_name"),
                 declared_hash=request.data.get("hash"),
                 export_name=request.data.get("export_name"),
+                suffix=request.data.get("suffix"),
                 user=request.user,
             )
-
-        except DjangoValidationError as e:
-            raise DRFValidationError(e.message if hasattr(e, "message") else str(e))
+        except PublishExistsError as exc:
+            return Response(
+                {
+                    "code": "publish_exists",
+                    "detail": str(exc),
+                    "existing_file": str(exc.existing_file.id),
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+        except PathConflictError as exc:
+            return Response(
+                {
+                    "code": "path_conflict",
+                    "detail": str(exc),
+                    "existing_file": str(exc.existing_file.id),
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
 
         return Response(
             self.get_serializer(file_obj).data, status=status.HTTP_201_CREATED

@@ -1,3 +1,5 @@
+import logging
+import os
 from time import sleep
 from typing import List
 
@@ -6,8 +8,12 @@ from django.core.exceptions import ValidationError
 
 
 from tasks.models import CommitCounter, Task, Version, Commit, VersionCounter
-from files.models import File
+from core.fields import clean_name_part
+from files.models import File, FileType
+from naming import resolve_path
 from users.models import User
+
+logger = logging.getLogger(__name__)
 
 # def reserve_version(task, person, max_retries=3):
 #     """
@@ -48,30 +54,6 @@ def reserve_version(task, person):
         return Version.objects.create(task=task, version=counter.current, person=person)
 
 
-def create_commit(task, person, message="", metadata=None, max_retries=3):
-    """Same pattern as reserve_version -- Commit.number has no auto-assignment today."""
-    for _ in range(max_retries):
-        try:
-            with transaction.atomic():
-                last = (
-                    Commit.objects.select_for_update()
-                    .filter(task=task)
-                    .order_by("-number")
-                    .first()
-                )
-                next_number = (last.number + 1) if last else 1
-                return Commit.objects.create(
-                    task=task,
-                    number=next_number,
-                    person=person,
-                    message=message,
-                    metadata=metadata or {},
-                )
-        except IntegrityError:
-            continue
-    raise RuntimeError("Could not assign a commit number after several attempts.")
-
-
 def reserve_commit(task, person, message="", metadata=""):
     with transaction.atomic():
         counter, _ = CommitCounter.objects.select_for_update().get_or_create(task=task)
@@ -86,16 +68,24 @@ def reserve_commit(task, person, message="", metadata=""):
         )
 
 
+def _active_publish_files(version):
+    return version.files.filter(role="publish", deleted_at__isnull=True)
+
+
 def finalize_publish(version, file_ids):
     """
-    Links already-uploaded files to a reserved version, marks it complete.
-    Naturally idempotent -- a retried finalize with the same file set
+    Links already-uploaded files to a reserved version, marks it complete and
+    points the task's master at it. A version needs exactly one active publish
+    file. Naturally idempotent -- a retried finalize with the same file set
     returns the current state instead of erroring.
     """
     requested_ids = {str(fid) for fid in file_ids}
 
     if version.publish_status == "complete":
-        current_ids = {str(f.id) for f in version.files.all()}
+        # the master is linked to its version too, but is not part of what was published
+        current_ids = {
+            str(f.id) for f in version.files.exclude(role="master")
+        }
         if current_ids == requested_ids:
             return version
         raise ValidationError(
@@ -120,12 +110,96 @@ def finalize_publish(version, file_ids):
         raise ValidationError(
             f"All files must be fully uploaded before finalizing. Not ready: {[str(f.id) for f in not_ready]}"
         )
+
+    publish_count = files.filter(role="publish", deleted_at__isnull=True).count()
+    if publish_count != 1:
+        raise ValidationError(
+            f"A version needs exactly one publish file; got {publish_count}."
+        )
     with transaction.atomic():
         version.files.set(files)
         version.publish_status = "complete"
         version.save(update_fields=["publish_status"])
+        point_master(version)
 
     return version
+
+
+def point_master(version, *, manual=False):
+    """
+    Make the task's single master a copy of this version's publish file.
+
+    Runs under a lock on the Task row, so concurrent finalizes serialise.
+    Automatic calls never move the master back to an older version; manual
+    ones (rollback) always do. The master row is updated in place, never
+    duplicated, and is linked only to the version it currently mirrors.
+    """
+    from files.services import dispatch_copy
+
+    with transaction.atomic():
+        task = Task.objects.select_for_update().get(pk=version.task_id)
+        publish = _active_publish_files(version).first()
+        if publish is None:
+            raise ValidationError("This version has no publish file to make master.")
+
+        master = (
+            File.objects.filter(task=task, role="master", deleted_at__isnull=True)
+            .select_related("source")
+            .first()
+        )
+
+        if master and not manual and master.source_id:
+            current = (
+                Version.objects.filter(task=task, files=master.source)
+                .order_by("-version")
+                .first()
+            )
+            if current and current.version > version.version:
+                return master  # master already mirrors a newer version
+
+        ext = os.path.splitext(publish.name)[1].lstrip(".").lower()
+        task_loaded = Task.objects.select_related(*TASK_RELATED).get(pk=task.pk)
+        path = _resolve(task_loaded, role="master", ext=ext)
+
+        if master is None:
+            master = File(task=task, role="master")
+        elif master.path != path["path"]:
+            logger.warning(
+                "Master path for task %s changed from %s to %s; the old file is left on disk",
+                task.pk,
+                master.path,
+                path["path"],
+            )
+        unchanged = (
+            master.pk is not None
+            and master.path == path["path"]
+            and master.hash == publish.hash
+            and master.save_status == "copy_successful"
+        )
+
+        master.source = publish
+        if not unchanged:
+            master.name = path["name"]
+            master.path = path["path"]
+            master.project = publish.project
+            master.type = publish.type
+            master.hash = publish.hash
+            master.size = publish.size
+            master.storage_mode = publish.storage_mode
+            master.uploaded_by = publish.uploaded_by
+            master.upload_status = "uploaded"
+            master.save_status = "pending"
+        master.save()
+
+        # the master is in exactly one version's files: the one it mirrors
+        stale = master.versions.exclude(pk=version.pk)
+        if stale.exists():
+            master.versions.remove(*stale)
+        version.files.add(master)
+
+        if not unchanged:
+            dispatch_copy(master)
+        return master
 
 
 def assign_task(task: Task, users: List[User] = None, user_ids: List[str] = None):
@@ -160,18 +234,54 @@ def unsubscribe_multiple_users(task: Task, user_ids: List[str]) -> None:
     task.watcher.remove(*User.objects.filter(id__in=user_ids))
 
 
-def generate_path(version: Version, role, file_type, export_name=None):
+TASK_RELATED = (
+    "cut_unit__parent__parent",
+    "cut_unit__project",
+    "asset_variation__head__project",
+    "asset_variation__head__type",
+    "type",
+)
 
-    if role == "export" and not export_name:
-        raise ValidationError("export_name is required when role is 'export'.")
 
-    from utils.naming import generate_filename, generate_folder_path
-
-    context = {
-        "task": version.task,
-        "version": version.version,
-        "role": role,
-        "file_type": file_type,
-        "export_name": export_name,
+def _resolve(task, *, role, ext, version_number=None, export_name="", suffix=""):
+    """Run naming for an already-loaded task; shared by generate_path and point_master."""
+    resolved = resolve_path(
+        task,
+        role=role,
+        ext=ext,
+        version_number=version_number,
+        export_name=export_name,
+        suffix=suffix,
+    )
+    return {
+        "name": resolved.filename,
+        "directory": resolved.directory,
+        "path": resolved.path,
     }
-    return {"name": generate_filename(context), "path": generate_folder_path(context)}
+
+
+def generate_path(version: Version, role, ext, export_name="", suffix=""):
+    """Thin wrapper over naming.resolve_path. All paths are relative to the project root_dir."""
+    if role == "wip":
+        raise ValidationError("WIP paths come from commits; not supported yet")
+    if role == "master":
+        raise ValidationError("The master role is server-only and cannot be uploaded")
+
+    ext = (ext or "").strip().lstrip(".").lower()
+    if not ext or not FileType.objects.filter(
+        deleted_at__isnull=True, extensions__contains=[ext]
+    ).exists():
+        raise ValidationError(f"unsupported extension '{ext}'")
+
+    export_name = clean_name_part(export_name, "export_name")
+    suffix = clean_name_part(suffix, "suffix")
+
+    task = Task.objects.select_related(*TASK_RELATED).get(pk=version.task_id)
+    return _resolve(
+        task,
+        role=role,
+        ext=ext,
+        version_number=version.version,
+        export_name=export_name,
+        suffix=suffix,
+    )

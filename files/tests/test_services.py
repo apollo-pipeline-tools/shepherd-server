@@ -1,138 +1,233 @@
-import os
-import sys
-import uuid
 import hashlib
-from unittest import mock
+import os
+import uuid
 
+import files.services
 
 import pytest
+from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.core.exceptions import ValidationError
 
-from files.services import upload_file, get_staging_path, _write_and_hash
-from files.tests.factories import FileTypeFactory, FileFactory
-from tasks.tests.factories import VersionFactory, TaskFactory
-from productions.tests.factories import CutUnitFactory
+from files.models import File
+from files.services import (
+    PathConflictError,
+    _write_and_hash,
+    dispatch_copy,
+    run_copy_inline,
+    upload_file,
+)
+from files.storage import get_staging_path
+from files.tests.factories import FileFactory
+from naming import NamingError
+from tasks.services import finalize_publish, generate_path
+from tasks.tests.scenarios import shot_version
 
 
-def _fake_naming(name="scene.ma", path="/tmp/prod/scene.ma"):
-    fake = mock.MagicMock()
-    fake.generate_filename.return_value = name
-    fake.generate_folder_path.return_value = path
-    return mock.patch.dict(
-        sys.modules, {"utils": mock.MagicMock(), "utils.naming": fake}
+@pytest.fixture
+def env(settings, tmp_path):
+    """Staging and project root under tmp_path; copy runs inline."""
+    settings.FILE_STAGING_ROOT = str(tmp_path / "staging")
+    settings.FILE_COPY_MODE = "inline"
+    root = tmp_path / "projects" / "prj"
+    return shot_version(root_dir=str(root)), root
+
+
+def _upload(version, content=b"maya bytes", name="scene.ma", role="publish", **kw):
+    kw.setdefault("declared_hash", hashlib.sha256(content).hexdigest())
+    return upload_file(
+        uploaded_file=SimpleUploadedFile(name, content),
+        version=version,
+        role=role,
+        file_type_name="ma",
+        user=version.person,
+        **kw,
     )
 
 
 @pytest.mark.django_db
-def test_upload_file_stages_and_creates_record(settings, tmp_path, monkeypatch):
-    monkeypatch.setattr("files.tasks.copy_to_production.delay", lambda *a, **kw: None)
-
-    settings.FILE_STAGING_ROOT = str(tmp_path)
-    prod_dir = tmp_path / "prod"
-    prod_dir.mkdir()
-
-    FileTypeFactory(name="ma")
-    version = VersionFactory(task=TaskFactory(cut_unit=CutUnitFactory()))
-    content = b"fake maya scene bytes"
-    file_hash = hashlib.sha256(content).hexdigest()
-
-    with _fake_naming(path=str(prod_dir / "scene.ma")):
-        file_obj = upload_file(
-            uploaded_file=SimpleUploadedFile("scene.ma", content),
-            version=version,
-            role="publish",
-            file_type_name="ma",
-            declared_hash=file_hash,
-            user=version.person,
-        )
-
-    assert file_obj.upload_status == "uploaded"
-    assert file_obj.hash == file_hash
-    assert file_obj.type.name == "ma"
-
-
-@pytest.mark.django_db
-def test_upload_file_dedup_returns_existing_on_matching_path_and_hash(
-    settings, tmp_path
-):
-    settings.FILE_STAGING_ROOT = str(tmp_path)
-    FileTypeFactory(name="ma")
-    version = VersionFactory(task=TaskFactory(cut_unit=CutUnitFactory()))
-    content = b"same bytes"
-    file_hash = hashlib.sha256(content).hexdigest()
-    target_path = str(tmp_path / "prod" / "scene.ma")
-
-    existing = FileFactory(
-        path=target_path,
-        hash=file_hash,
-        upload_status="uploaded",
-        project=version.task.cut_unit.project,
+def test_upload_stores_relative_path_project_suffix_and_export_name(env):
+    version, _ = env
+    f = _upload(version, role="export", export_name="Camera", suffix="Diffuse")
+    expected = generate_path(
+        version, role="export", ext="ma", export_name="camera", suffix="diffuse"
     )
-
-    with _fake_naming(name="scene.ma", path=target_path):
-        result = upload_file(
-            uploaded_file=SimpleUploadedFile("scene.ma", content),
-            version=version,
-            role="publish",
-            file_type_name="ma",
-            declared_hash=file_hash,
-            user=version.person,
-        )
-
-    assert result.id == existing.id
+    assert f.path == expected["path"] and not os.path.isabs(f.path)
+    assert f.name == expected["name"]
+    assert f.project == version.task.project
+    assert (f.suffix, f.export_name) == ("diffuse", "camera")
+    assert f.upload_status == "uploaded" and f.type.name == "ma"
+    assert f.hash == hashlib.sha256(b"maya bytes").hexdigest()
 
 
 @pytest.mark.django_db
-def test_upload_file_hash_mismatch_raises_and_cleans_up_staging(settings, tmp_path):
-    settings.FILE_STAGING_ROOT = str(tmp_path)
-    FileTypeFactory(name="ma")
-    version = VersionFactory(task=TaskFactory(cut_unit=CutUnitFactory()))
-
-    with _fake_naming(path=str(tmp_path / "prod" / "scene.ma")):
-        with pytest.raises(ValidationError):
-            upload_file(
-                uploaded_file=SimpleUploadedFile("scene.ma", b"actual bytes"),
-                version=version,
-                role="publish",
-                file_type_name="ma",
-                declared_hash="a-hash-that-does-not-match",
-                user=version.person,
-            )
-
-    leftover_files = [p for p in tmp_path.rglob("*") if p.is_file()]
-    assert leftover_files == []  # nothing left behind in staging after the mismatch
+def test_upload_dedup_returns_same_row(env):
+    version, _ = env
+    first = _upload(version)
+    again = _upload(version)
+    assert again.id == first.id
+    assert File.objects.count() == 1
 
 
 @pytest.mark.django_db
-def test_upload_file_unknown_file_type_raises():
-    version = VersionFactory(task=TaskFactory(cut_unit=CutUnitFactory()))
+def test_upload_same_path_different_hash_is_a_conflict(env):
+    version, _ = env
+    first = _upload(version, b"one")
+    with pytest.raises(PathConflictError) as exc:
+        _upload(version, b"two")
+    assert exc.value.existing_file.id == first.id
+    assert File.objects.count() == 1
+
+
+@pytest.mark.django_db
+def test_upload_conflict_ignores_soft_deleted_rows(env):
+    version, _ = env
+    _upload(version, b"one").soft_delete()
+    assert _upload(version, b"two").hash == hashlib.sha256(b"two").hexdigest()
+
+
+@pytest.mark.django_db
+def test_upload_race_on_unique_constraint_becomes_conflict(env, monkeypatch, tmp_path):
+    version, _ = env
+    winner = _upload(version, b"one", role="preview")
+    real = files.services._active_files_at
+    calls = {"n": 0}
+
+    def blind_first_time(project, path):
+        calls["n"] += 1
+        return File.objects.none() if calls["n"] == 1 else real(project, path)
+
+    monkeypatch.setattr("files.services._active_files_at", blind_first_time)
+    with pytest.raises(PathConflictError) as exc:
+        _upload(version, b"two", role="preview")
+    assert exc.value.existing_file.id == winner.id
+    # the losing upload's staged bytes were removed; only the winner's remain
+    assert len([p for p in (tmp_path / "staging").rglob("*") if p.is_file()]) == 1
+
+
+@pytest.mark.django_db
+def test_upload_hash_mismatch_raises_and_cleans_up_staging(env, tmp_path):
+    version, _ = env
+    with pytest.raises(ValidationError):
+        _upload(version, declared_hash="a-hash-that-does-not-match")
+    staging = tmp_path / "staging"
+    assert [p for p in staging.rglob("*") if p.is_file()] == []
+
+
+@pytest.mark.django_db
+def test_upload_unknown_file_type_raises(env):
+    version, _ = env
     with pytest.raises(ValidationError):
         upload_file(
-            uploaded_file=SimpleUploadedFile("scene.ma", b"bytes"),
+            uploaded_file=SimpleUploadedFile("scene.ma", b"x"),
             version=version,
             role="publish",
             file_type_name="does-not-exist",
-            declared_hash="anyhash",
+            declared_hash="h",
             user=version.person,
         )
 
 
 @pytest.mark.django_db
-def test_upload_file_export_role_without_export_name_raises():
-    FileTypeFactory(name="ma")
-    version = VersionFactory(task=TaskFactory(cut_unit=CutUnitFactory()))
+def test_upload_extension_must_belong_to_file_type(env):
+    version, _ = env
+    with pytest.raises(ValidationError, match="unsupported extension 'exe'"):
+        _upload(version, name="virus.exe")
 
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("role", ["wip", "master"])
+def test_upload_rejects_wip_and_master(env, role):
+    version, _ = env
     with pytest.raises(ValidationError):
-        upload_file(
-            uploaded_file=SimpleUploadedFile("scene.ma", b"bytes"),
-            version=version,
-            role="export",
-            file_type_name="ma",
-            declared_hash="anyhash",
-            user=version.person,
-            export_name=None,
-        )
+        _upload(version, role=role)
+    assert File.objects.count() == 0
+
+
+@pytest.mark.django_db
+def test_upload_export_without_export_name_raises_naming_error(env):
+    version, _ = env
+    with pytest.raises(NamingError):
+        _upload(version, role="export")
+
+
+@pytest.mark.django_db
+def test_inline_copy_writes_file_under_root_dir(env, django_capture_on_commit_callbacks):
+    version, root = env
+    with django_capture_on_commit_callbacks(execute=True):
+        f = _upload(version, b"scene bytes")
+    dest = root / f.path
+    assert dest.read_bytes() == b"scene bytes"
+    assert dest.parent.is_dir()  # nested folders were created
+    assert not (root / (f.path + ".tmp")).exists()
+    f.refresh_from_db()
+    assert f.save_status == "copy_successful"
+
+
+@pytest.mark.django_db
+def test_copy_waits_for_commit(env):
+    version, root = env
+    f = _upload(version)  # no callbacks executed: the test transaction never commits
+    assert not (root / f.path).exists()
+    assert f.save_status == "pending"
+
+
+@pytest.mark.django_db
+def test_inline_copy_hash_mismatch_marks_failed_and_leaves_nothing(env, tmp_path):
+    version, root = env
+    f = FileFactory(
+        project=version.task.project,
+        path="film/sh010/anm/pub/v001/x.ma",
+        hash="not-the-real-hash",
+        save_status="pending",
+    )
+    staging = get_staging_path(f.storage_key)
+    os.makedirs(os.path.dirname(staging))
+    with open(staging, "wb") as fh:
+        fh.write(b"bytes")
+    run_copy_inline(f)
+    f.refresh_from_db()
+    assert f.save_status == "copy_failed"
+    assert not (root / f.path).exists()
+    assert not (root / (f.path + ".tmp")).exists()
+
+
+@pytest.mark.django_db
+def test_inline_copy_without_project_marks_failed(env):
+    f = FileFactory(project=None, save_status="pending")
+    run_copy_inline(f)
+    f.refresh_from_db()
+    assert f.save_status == "copy_failed"
+
+
+@pytest.mark.django_db
+def test_celery_mode_queues_task_on_commit(
+    env, settings, monkeypatch, django_capture_on_commit_callbacks
+):
+    version, root = env
+    settings.FILE_COPY_MODE = "celery"
+    queued = []
+    monkeypatch.setattr("files.tasks.copy_to_production.delay", queued.append)
+    with django_capture_on_commit_callbacks(execute=True):
+        f = _upload(version)
+    assert queued == [f.id]
+    assert not (root / f.path).exists()
+
+
+@pytest.mark.django_db
+def test_unknown_copy_mode_is_a_config_error(settings):
+    settings.FILE_COPY_MODE = "carrier-pigeon"
+    with pytest.raises(ImproperlyConfigured):
+        dispatch_copy(FileFactory())
+
+
+@pytest.mark.django_db
+def test_finalize_publish_accepts_uploaded_file(env, django_capture_on_commit_callbacks):
+    version, _ = env
+    with django_capture_on_commit_callbacks(execute=True):
+        f = _upload(version)
+    result = finalize_publish(version, [f.id])
+    assert result.publish_status == "complete"
+    assert set(result.files.all()) == {f, File.objects.get(task=f.task, role="master")}
 
 
 def test_write_and_hash_matches_separate_hash_computation(tmp_path):
