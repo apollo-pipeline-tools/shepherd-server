@@ -19,10 +19,13 @@ from files.serializers import (
 from files.services import (
     PathConflictError,
     PublishExistsError,
+    WipExistsError,
+    WipStorageDisabledError,
     upload_file,
 )
-from tasks.models import Task, Version
-from tasks.views import TaskViewSet, VersionViewSet
+from tasks.models import Commit, Task, Version
+from tasks.services import COMMIT_ROLES
+from tasks.views import CommitViewSet, TaskViewSet, VersionViewSet
 
 
 class FileTypeViewSet(viewsets.ModelViewSet):
@@ -49,7 +52,7 @@ class FileViewSet(
     serializer_class = FileSerializer
     permission_classes = [permissions.IsAuthenticated, ActionTierPermission]
     filter_backends = [DjangoFilterBackend, AccessScopeFilterBackend]
-    filterset_fields = ["type", "role", "upload_status"]
+    filterset_fields = ["type", "role", "upload_status", "source"]  # ?source= lists what was made from a file
     client_project_lookup_paths = [
         "task__cut_unit__project",
         "task__asset_variation__head__project",
@@ -68,7 +71,7 @@ class FileViewSet(
     @action(methods=["post"], detail=False, url_path="upload")
     def upload(self, request):
         role = request.data.get("role")
-        task = version = None
+        task = version = commit = None
         if request.data.get("task_id"):
             task = get_object_or_404(
                 scope_queryset(request, Task.objects.all(), TaskViewSet),
@@ -79,13 +82,46 @@ class FileViewSet(
                 {"detail": "task_id is required for exports."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        if request.data.get("version_id") or role != "export":
-            # only exports may leave the version out. A version of another task is
+        version_id = request.data.get("version_id")
+        commit_id = request.data.get("commit_id")
+        if role in COMMIT_ROLES or (role == "export" and commit_id):
+            # wip files and previews belong to a commit (which fixes the task), exports
+            # may. A commit of another task is a 404, like an unknown one.
+            if role == "export" and version_id:
+                return Response(
+                    {"detail": "An export takes a version_id or a commit_id, not both."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if role == "preview" and version_id:
+                return Response(
+                    {"detail": "A preview belongs to a commit; use commit_id, not version_id."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if not commit_id:
+                return Response(
+                    {"detail": f"commit_id is required for {role} files."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            commits = scope_queryset(request, Commit.objects.all(), CommitViewSet)
+            if task is not None:
+                commits = commits.filter(task=task)
+            commit = get_object_or_404(commits, pk=commit_id)
+        elif version_id or role != "export":
+            # an export may leave the version out. A version of another task is
             # a 404, same as an unknown one.
             versions = scope_queryset(request, Version.objects.all(), VersionViewSet)
             if task is not None:
                 versions = versions.filter(task=task)
-            version = get_object_or_404(versions, pk=request.data.get("version_id"))
+            version = get_object_or_404(versions, pk=version_id)
+        source = None
+        if request.data.get("source_file_id"):
+            # the file this upload was made from; unknown or out of scope is a 404
+            source = get_object_or_404(
+                scope_queryset(
+                    request, File.objects.filter(deleted_at__isnull=True), FileViewSet
+                ),
+                pk=request.data.get("source_file_id"),
+            )
         uploaded_file = request.FILES.get("file")
         if not uploaded_file:
             return Response(
@@ -97,12 +133,28 @@ class FileViewSet(
                 uploaded_file=uploaded_file,
                 version=version,
                 task=task,
+                commit=commit,
+                source=source,
                 role=role,
                 file_type_name=request.data.get("file_type_name"),
                 declared_hash=request.data.get("hash"),
                 export_name=request.data.get("export_name"),
                 suffix=request.data.get("suffix"),
                 user=request.user,
+            )
+        except WipStorageDisabledError as exc:
+            return Response(
+                {"code": "wip_storage_disabled", "detail": str(exc)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        except WipExistsError as exc:
+            return Response(
+                {
+                    "code": "wip_exists",
+                    "detail": str(exc),
+                    "existing_file": str(exc.existing_file.id),
+                },
+                status=status.HTTP_409_CONFLICT,
             )
         except PublishExistsError as exc:
             return Response(
@@ -123,10 +175,8 @@ class FileViewSet(
                 status=status.HTTP_409_CONFLICT,
             )
 
-        # 201 for a new row; 200 when nothing new was made (an export rewritten in
-        # place, or an identical export already there). Other roles keep answering
-        # 201 for an identical re-upload.
-        created = outcome == "created" or (outcome == "unchanged" and role != "export")
+        # 201 only when a row was created; a dedup hit or an in-place export update is 200
+        created = outcome == "created"
         return Response(
             self.get_serializer(file_obj).data,
             status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,

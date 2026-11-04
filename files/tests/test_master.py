@@ -14,7 +14,7 @@ from files.services import PublishExistsError, upload_file
 from files.storage import CopyError
 from files.tests.factories import FileFactory
 from tasks.models import Version
-from tasks.services import finalize_publish
+from tasks.services import finalize_publish, reserve_commit
 from tasks.tests.factories import VersionFactory
 from tasks.tests.scenarios import shot_version
 from users.tests.factories import ClientRoleFactory, RoleFactory, SupervisorRoleFactory, UserFactory
@@ -43,6 +43,10 @@ def new_version(env, number):
 
 
 def upload(env, version, content, name="scene.ma", role="publish", **kw):
+    user = version.person
+    if role == "preview":  # previews belong to a commit, not a version
+        kw["commit"] = reserve_commit(version.task, user)
+        version = None
     with env.capture(execute=True):
         return upload_file(
             uploaded_file=SimpleUploadedFile(name, content),
@@ -50,7 +54,7 @@ def upload(env, version, content, name="scene.ma", role="publish", **kw):
             role=role,
             file_type_name="ma",
             declared_hash=_sha(content),
-            user=version.person,
+            user=user,
             **kw,
         )[0]
 
@@ -110,11 +114,11 @@ def test_same_hash_republish_does_not_copy_again(env, monkeypatch):
     v2 = new_version(env, 2)
     p2 = upload(env, v2, b"same")
     calls = []
-    import files.services as svc
+    import files.storage as st
 
-    real = svc.copy_into_place
+    real = st.copy_to_temp
     monkeypatch.setattr(
-        svc, "copy_into_place", lambda *a, **k: calls.append(a) or real(*a, **k)
+        st, "copy_to_temp", lambda *a, **k: calls.append(a) or real(*a, **k)
     )
     with env.capture(execute=True):
         finalize_publish(v2, [p2.id])
@@ -225,16 +229,16 @@ def test_rollback_when_publish_copy_not_successful_is_409(env, supervisor_client
 
 @pytest.mark.django_db
 def test_master_copy_failure_marks_only_the_master_failed(env, monkeypatch):
-    import files.services as svc
+    import files.storage as st
 
-    real = svc.copy_into_place
+    real = st.copy_to_temp
 
     def fail_for_master(src, dest, expected_hash):
         if "/master/" in dest:
             raise CopyError(f"disk on fire writing {dest}")
         return real(src, dest, expected_hash)
 
-    monkeypatch.setattr(svc, "copy_into_place", fail_for_master)
+    monkeypatch.setattr(st, "copy_to_temp", fail_for_master)
     p1 = publish(env, env.v1, b"v1 bytes")
     env.v1.refresh_from_db()
     master = master_of(env)
@@ -291,7 +295,7 @@ def test_second_publish_upload_over_api_returns_publish_exists(api_client, env):
     second = post(b"two", "b")
     assert second.status_code == status.HTTP_409_CONFLICT
     assert second.json()["code"] == "publish_exists"
-    assert post(b"one", "a").status_code == 201  # dedup hit on the same file is fine
+    assert post(b"one", "a").status_code == 200  # dedup hit on the same file is fine, nothing created
 
 
 @pytest.mark.django_db
@@ -480,3 +484,38 @@ def test_manual_point_master_rechecks_under_the_lock(env):
     File.objects.filter(task=env.task, role="publish").update(save_status="copy_failed")
     with pytest.raises(PublishNotReadyError):
         point_master(stale, manual=True)
+
+
+@pytest.mark.django_db
+def test_master_row_changing_before_the_swap_discards_the_temp_and_keeps_the_old_bytes(
+    env, monkeypatch, caplog
+):
+    import logging
+
+    import files.storage as st
+
+    publish(env, env.v1, b"v1 bytes")
+    master = master_of(env)
+    dest_dir = (env.root / master.path).parent
+    v2 = new_version(env, 2)
+    p2 = upload(env, v2, b"v2 bytes")
+    with env.capture(execute=False) as callbacks:
+        finalize_publish(v2, [p2.id])  # master is now pending for v2's hash
+    real = st.copy_to_temp
+
+    def temp_written_then_row_moves_on(src, dest, expected_hash):
+        tmp = real(src, dest, expected_hash)
+        File.objects.filter(pk=master.pk).update(hash=_sha(b"a newer master"))
+        return tmp
+
+    monkeypatch.setattr(st, "copy_to_temp", temp_written_then_row_moves_on)
+    with caplog.at_level(logging.INFO, logger="files.storage"):
+        for callback in callbacks:
+            callback()
+
+    assert (env.root / master.path).read_bytes() == b"v1 bytes"  # destination untouched
+    assert [p.name for p in dest_dir.iterdir() if p.name.endswith(".tmp")] == []
+    assert File.objects.get(pk=master.pk).save_status == "pending"
+    assert "superseded" in caplog.text
+    env.v1.refresh_from_db()
+    assert env.v1.publish_status == "complete"

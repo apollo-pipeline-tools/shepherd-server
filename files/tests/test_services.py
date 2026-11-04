@@ -19,7 +19,7 @@ from files.services import (
 from files.storage import get_staging_path
 from files.tests.factories import FileFactory
 from naming import NamingError
-from tasks.services import finalize_publish, generate_path
+from tasks.services import finalize_publish, generate_path, reserve_commit
 from tasks.tests.scenarios import shot_version
 
 
@@ -34,12 +34,16 @@ def env(settings, tmp_path):
 
 def _upload(version, content=b"maya bytes", name="scene.ma", role="publish", **kw):
     kw.setdefault("declared_hash", hashlib.sha256(content).hexdigest())
+    user = version.person
+    if role == "preview":  # previews belong to a commit, not a version
+        kw.setdefault("commit", reserve_commit(version.task, user))
+        version = None
     return upload_file(
         uploaded_file=SimpleUploadedFile(name, content),
         version=version,
         role=role,
         file_type_name="ma",
-        user=version.person,
+        user=user,
         **kw,
     )[0]
 
@@ -88,7 +92,8 @@ def test_upload_conflict_ignores_soft_deleted_rows(env):
 @pytest.mark.django_db
 def test_upload_race_on_unique_constraint_becomes_conflict(env, monkeypatch, tmp_path):
     version, _ = env
-    winner = _upload(version, b"one", role="preview")
+    commit = reserve_commit(version.task, version.person)
+    winner = _upload(version, b"one", role="preview", commit=commit)
     real = files.services._active_files_at
     calls = {"n": 0}
 
@@ -98,7 +103,7 @@ def test_upload_race_on_unique_constraint_becomes_conflict(env, monkeypatch, tmp
 
     monkeypatch.setattr("files.services._active_files_at", blind_first_time)
     with pytest.raises(PathConflictError) as exc:
-        _upload(version, b"two", role="preview")
+        _upload(version, b"two", role="preview", commit=commit)
     assert exc.value.existing_file.id == winner.id
     # the losing upload's staged bytes were removed; only the winner's remain
     assert len([p for p in (tmp_path / "staging").rglob("*") if p.is_file()]) == 1
@@ -136,7 +141,7 @@ def test_upload_extension_must_belong_to_file_type(env):
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("role", ["wip", "master"])
-def test_upload_rejects_wip_and_master(env, role):
+def test_upload_rejects_master_and_wip_without_a_commit(env, role):
     version, _ = env
     with pytest.raises(ValidationError):
         _upload(version, role=role)

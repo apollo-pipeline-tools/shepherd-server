@@ -207,6 +207,10 @@ class Commit(BaseModel):
         "users.User", on_delete=models.PROTECT, related_name="commits"
     )
 
+    # The commit's wip file (exactly one, enforced in files.services) plus its exports
+    # and previews. Same style as Version.files.
+    files = models.ManyToManyField("files.File", related_name="commits", blank=True)
+
     # Snapshot of filename, path, size at save time
     metadata = models.JSONField(default=dict, blank=True)
     # is_abandoned = models.BooleanField(default=False)

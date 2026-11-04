@@ -63,11 +63,18 @@ def sha256_of(path):
     return digest.hexdigest()
 
 
-def copy_into_place(src_abs, dest_abs, expected_hash):
+def _remove(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def copy_to_temp(src_abs, dest_abs, expected_hash):
     """
-    Copy src to dest via a uniquely named .tmp file in dest's folder, verify the sha256, then
-    os.replace it into position (atomic on one filesystem; overwrites an existing
-    file). Leaves no .tmp behind on failure. Raises CopyError naming dest_abs.
+    Copy src to a uniquely named .tmp file in dest's folder and verify its sha256.
+    Returns the temp path; the caller swaps it into place or removes it. Leaves
+    nothing behind on failure. Raises CopyError naming dest_abs.
     """
     tmp_abs = f"{dest_abs}.{uuid.uuid4().hex}.tmp"  # unique, so concurrent copies to one dest never share it
     try:
@@ -78,15 +85,62 @@ def copy_into_place(src_abs, dest_abs, expected_hash):
             raise CopyError(
                 f"Hash mismatch copying to {dest_abs}: expected {expected_hash}, got {actual}"
             )
-        os.replace(tmp_abs, dest_abs)
     except BaseException as exc:
-        try:
-            os.remove(tmp_abs)
-        except OSError:
-            pass
+        _remove(tmp_abs)
         if isinstance(exc, OSError) and not isinstance(exc, CopyError):
             raise CopyError(f"Could not copy {src_abs} to {dest_abs}: {exc}") from exc
         raise
+    return tmp_abs
+
+
+def swap_into_place(tmp_abs, dest_abs):
+    """os.replace: atomic on one filesystem, overwrites an existing file."""
+    try:
+        os.replace(tmp_abs, dest_abs)
+    except OSError as exc:
+        _remove(tmp_abs)
+        raise CopyError(f"Could not move {tmp_abs} into place at {dest_abs}: {exc}") from exc
+
+
+def copy_into_place(src_abs, dest_abs, expected_hash):
+    """copy_to_temp + swap_into_place, for callers with no database row to re-check."""
+    swap_into_place(copy_to_temp(src_abs, dest_abs, expected_hash), dest_abs)
+
+
+def perform_copy(file_id, expected_hash):
+    """
+    Copy a file's bytes to its production path, for the content (hash) the copy was
+    queued with. Returns "copied", "skipped" (already copied) or "superseded".
+
+    The slow part, writing the temp file, holds no transaction and no lock. Only the
+    final swap does: the row is locked, re-checked, and the temp moved into place
+    and the status recorded inside that short transaction. So the destination only
+    ever receives bytes the row still describes, and a rewrite of the row (a
+    re-export) is never blocked for the length of a copy.
+
+    Raises ProductionPathError / OSError on failure; callers record copy_failed.
+    """
+    from django.db import transaction
+
+    file_obj = load_for_copy(file_id, expected_hash)
+    if file_obj is None:
+        return "superseded"
+    if file_obj.save_status == "copy_successful":
+        return "skipped"  # duplicate trigger is a no-op, not an error
+
+    dest = get_production_path(file_obj)
+    tmp = copy_to_temp(get_copy_source(file_obj, dest), dest, expected_hash)
+    try:
+        with transaction.atomic():
+            if load_for_copy(file_id, expected_hash, lock=True) is None:
+                _remove(tmp)
+                return "superseded"  # (load_for_copy logged it)
+            swap_into_place(tmp, dest)
+            record_copy_status(file_id, expected_hash, "copy_successful")
+    except BaseException:
+        _remove(tmp)  # no-op after a successful swap
+        raise
+    return "copied"
 
 
 def load_for_copy(file_id, expected_hash, *, lock=False):
@@ -94,8 +148,8 @@ def load_for_copy(file_id, expected_hash, *, lock=False):
     The current row for a queued copy, or None when it is gone, deleted, or its
     content has changed since the copy was queued (a newer copy owns it now).
 
-    lock=True (inside transaction.atomic) takes the row lock, so the content can't
-    change under a copy in progress: anything that rewrites the row waits for it.
+    lock=True (inside transaction.atomic) takes the row lock, so the check and what
+    follows it in the same transaction see a row nobody else is rewriting.
     """
     from files.models import File
 

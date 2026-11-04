@@ -26,6 +26,14 @@ NAMING_RULES_PATH = config(
 FILE_STAGING_ROOT = config("FILE_STAGING_ROOT", default="/data/staging")
 FILE_COPY_MODE = config("FILE_COPY_MODE", default="inline")
 
+# WIP (commit) files kept on the server. STORE_WIP_DEFAULT seeds Project.store_wip for
+# new projects. WIP_KEEP_LAST: default for `manage.py prune_wip` (keep the files of the
+# last N commits per task); unset means pruning is disabled.
+STORE_WIP_DEFAULT = config("STORE_WIP_DEFAULT", default=True, cast=bool)
+WIP_KEEP_LAST = config(
+    "WIP_KEEP_LAST", default=None, cast=lambda v: int(v) if v not in (None, "") else None
+)
+
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
 

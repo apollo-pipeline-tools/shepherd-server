@@ -135,6 +135,7 @@ class AssetViewSet(viewsets.ModelViewSet):
         Asset.objects.all()
         .select_related("project")
         .prefetch_related("project__clients")
+        .order_by("-created_at", "id")
     )
     serializer_class = AssetSerializer
     permission_classes = [

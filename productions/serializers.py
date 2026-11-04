@@ -12,7 +12,7 @@ from productions.models import (
 
 class ProjectSerializer(NameFieldsMixin, ClientHiddenFieldsMixin, serializers.ModelSerializer):
     # server paths, internal metadata and staff ids are not for clients
-    client_hidden_fields = ("root_dir", "render_dir", "storage_mode", "metadata", "team")
+    client_hidden_fields = ("root_dir", "render_dir", "store_wip", "storage_mode", "metadata", "team")
 
     class Meta:
         model = Project
@@ -27,6 +27,7 @@ class ProjectSerializer(NameFieldsMixin, ClientHiddenFieldsMixin, serializers.Mo
             "end_date",
             "root_dir",
             "render_dir",
+            "store_wip",
             "storage_mode",
             "metadata",
             "avatar",

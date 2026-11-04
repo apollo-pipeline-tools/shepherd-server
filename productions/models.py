@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
 from django.db.models import Max
@@ -5,6 +6,11 @@ from django.db.models import Max
 from core.fields import NameField
 from core.models import BaseModel
 from users.models import User
+
+
+def store_wip_default():
+    """A callable, so migrations record the function rather than the setting's value."""
+    return settings.STORE_WIP_DEFAULT
 
 
 class Project(BaseModel):
@@ -33,6 +39,8 @@ class Project(BaseModel):
     end_date = models.DateField(null=True, blank=True)
 
     root_dir = models.CharField(max_length=500)
+    # whether commit (WIP) files are stored on the server for this project
+    store_wip = models.BooleanField(default=store_wip_default)
     render_dir = models.CharField(max_length=500, blank=True)
 
     team = models.ManyToManyField(User, related_name="projects", blank=True)

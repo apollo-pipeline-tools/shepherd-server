@@ -135,7 +135,6 @@ class UserViewSet(
         "retrieve": "staff",
         "create": "admin",
         "update": "any",
-        "destroy": "admin",
         "me": "any",
         "deactivate": "admin",
         "set_password": "admin",

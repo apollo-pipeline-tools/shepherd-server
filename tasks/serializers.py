@@ -121,11 +121,34 @@ class VersionSerializer(ClientHiddenFieldsMixin, serializers.ModelSerializer):
 
 
 class CommitSerializer(serializers.ModelSerializer):
+    # the file this commit was saved from: its wip file's source (null if unknown)
+    saved_from = serializers.SerializerMethodField()
+
     class Meta:
         model = Commit
-        fields = ["id", "number", "task", "version", "message", "person", "metadata"]
+        fields = [
+            "id",
+            "number",
+            "task",
+            "version",
+            "message",
+            "person",
+            "metadata",
+            "saved_from",
+            "files",
+        ]
         # task is set by reserve_commit in the view, never through the serializer
-        read_only_fields = ["id", "number", "task", "version", "person"]
+        read_only_fields = [
+            "id", "number", "task", "version", "person", "saved_from", "files",
+        ]
+
+    def get_saved_from(self, commit):
+        # a commit has one wip file; its source is what the commit was saved from
+        wip = next(
+            (f for f in commit.files.all() if f.role == "wip" and f.deleted_at is None),
+            None,
+        )
+        return wip.source_id if wip else None
 
 
 class CommentSerializer(

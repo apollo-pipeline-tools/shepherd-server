@@ -106,10 +106,10 @@ def test_upload_stores_relative_path_and_project(api_client, upload_env):
 
 
 @pytest.mark.django_db
-def test_upload_returns_existing_file_on_dedup_hit(api_client, upload_env):
+def test_upload_returns_existing_file_with_200_on_dedup_hit(api_client, upload_env):
     first = _post_upload(api_client, upload_env)
     second = _post_upload(api_client, upload_env)
-    assert second.status_code == status.HTTP_201_CREATED
+    assert second.status_code == status.HTTP_200_OK
     assert second.data["id"] == first.data["id"]
 
 

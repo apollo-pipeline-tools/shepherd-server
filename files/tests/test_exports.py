@@ -13,7 +13,7 @@ from rest_framework import status
 from files.models import File, FileType
 from files.services import upload_file
 from tasks.models import Version
-from tasks.services import finalize_publish
+from tasks.services import finalize_publish, reserve_commit
 from tasks.tests.factories import VersionFactory
 from tasks.tests.scenarios import shot_version
 from users.tests.factories import ClientRoleFactory, UserFactory
@@ -120,11 +120,11 @@ def test_reexport_with_new_bytes_rewrites_the_same_row_and_returns_200(client, e
 def test_reexport_with_same_bytes_copies_nothing_and_returns_200(client, env, monkeypatch):
     fields = dict(role="export", task_id=str(env.task.id), export_name="camera")
     first = api_upload(client, env, b"same", **fields)
-    import files.services as svc
+    import files.storage as st
 
     calls = []
-    real = svc.copy_into_place
-    monkeypatch.setattr(svc, "copy_into_place", lambda *a, **k: calls.append(a) or real(*a, **k))
+    real = st.copy_to_temp
+    monkeypatch.setattr(st, "copy_to_temp", lambda *a, **k: calls.append(a) or real(*a, **k))
     again = api_upload(client, env, b"same", **fields)
     assert again.status_code == status.HTTP_200_OK
     assert again.json()["id"] == first.json()["id"]
@@ -275,11 +275,11 @@ def publish_v1(env, content=b"scene"):
     return pub
 
 
-def preview(env, version, content, suffix="a"):
+def preview(env, commit, content, suffix="a"):
     with env.capture(execute=True):
         return upload_file(
             uploaded_file=SimpleUploadedFile("frame.png", content),
-            version=version,
+            commit=commit,
             role="preview",
             file_type_name="png",
             declared_hash=_sha(content),
@@ -288,30 +288,28 @@ def preview(env, version, content, suffix="a"):
         )[0]
 
 
+def new_commit(env, task=None):
+    return reserve_commit(task or env.task, env.user)
+
+
 @pytest.mark.django_db
-def test_preview_uploaded_after_finalize_is_linked_and_leaves_the_version_complete(env):
+def test_preview_uploaded_after_finalize_leaves_the_version_complete(env):
     pub = publish_v1(env)
-    prv = preview(env, env.v1, b"png bytes")
+    prv = preview(env, new_commit(env), b"png bytes")
     env.v1.refresh_from_db()
     assert env.v1.publish_status == "complete"
-    assert links(prv) == [1] and prv.task == env.task
+    assert prv.task == env.task and links(prv) == []  # on its commit, not on the version
     assert on_disk(env, prv) == b"png bytes"
-    # a retried finalize is still a no-op with the preview now linked
+    # a retried finalize is still a no-op
     assert finalize_publish(env.v1, [pub.id]) == env.v1
 
 
 @pytest.mark.django_db
-def test_preview_uploaded_before_finalize_stays_linked(env):
-    prv = preview(env, env.v1, b"early frame")
-    pub = publish_v1(env)
-    assert prv in env.v1.files.all()
-
-
-@pytest.mark.django_db
 def test_finalize_ignores_an_unready_export_or_preview(env):
+    commit = new_commit(env)
     export(env, b"cam", version=env.v1)
     File.objects.filter(role="export").update(save_status="pending")
-    prv = preview(env, env.v1, b"frame")
+    prv = preview(env, commit, b"frame")
     File.objects.filter(pk=prv.pk).update(save_status="copy_failed")
     pub = publish_v1(env)
     assert Version.objects.get(pk=env.v1.pk).publish_status == "complete"
@@ -319,26 +317,34 @@ def test_finalize_ignores_an_unready_export_or_preview(env):
 
 @pytest.mark.django_db
 def test_preview_path_conflict_is_409(client, env):
+    commit = new_commit(env)
+
     def post(content):
         return api_upload(
             client, env, content, filename="frame.png", file_type="png",
-            role="preview", version_id=str(env.v1.id), suffix="a",
+            role="preview", commit_id=str(commit.id), suffix="a",
         )
 
     assert post(b"one").status_code == 201
     conflict = post(b"two")
     assert conflict.status_code == status.HTTP_409_CONFLICT
     assert conflict.json()["code"] == "path_conflict"
-    assert post(b"one").status_code == 201  # identical bytes: dedup, as before
+    assert post(b"one").status_code == 200  # identical bytes: dedup, nothing created
 
 
 @pytest.mark.django_db
-def test_preview_still_requires_a_version(client, env):
-    response = api_upload(
+def test_preview_requires_a_commit_and_refuses_a_version(client, env):
+    no_commit = api_upload(
         client, env, b"x", filename="frame.png", file_type="png",
         role="preview", task_id=str(env.task.id),
     )
-    assert response.status_code == status.HTTP_404_NOT_FOUND
+    assert no_commit.status_code == status.HTTP_400_BAD_REQUEST
+    with_version = api_upload(
+        client, env, b"x", filename="frame.png", file_type="png",
+        role="preview", version_id=str(env.v1.id),
+    )
+    assert with_version.status_code == status.HTTP_400_BAD_REQUEST
+    assert File.objects.filter(role="preview").count() == 0
 
 
 # ---------------- visibility ----------------
@@ -347,7 +353,7 @@ def test_preview_still_requires_a_version(client, env):
 @pytest.mark.django_db
 def test_clients_cannot_see_exports_or_previews(api_client, env):
     exp = export(env, b"cam")
-    prv = preview(env, env.v1, b"frame")
+    prv = preview(env, new_commit(env), b"frame")
     env.task.status.is_client_allowed = True  # the task is visible; only the role hides them
     env.task.status.save()
     client_user = UserFactory(role=ClientRoleFactory())
@@ -359,40 +365,108 @@ def test_clients_cannot_see_exports_or_previews(api_client, env):
         assert api_client.get(reverse("file-detail", args=[f.id])).status_code == 404
 
 
+def _queue_export_update(env, content):
+    """Re-export `content`, but only queue the copy; returns its callbacks."""
+    with env.capture(execute=False) as callbacks:
+        upload_file(
+            uploaded_file=SimpleUploadedFile("scene.ma", content),
+            task=env.task, role="export", file_type_name="ma",
+            declared_hash=_sha(content), user=env.user, export_name="camera",
+        )
+    return callbacks
+
+
+def _leftover_temps(env, f):
+    return [p.name for p in (env.root / f.path).parent.iterdir() if p.name.endswith(".tmp")]
+
+
+@pytest.mark.django_db
+def test_row_changing_between_temp_and_swap_discards_the_temp(env, monkeypatch, caplog):
+    import logging
+
+    import files.storage as st
+
+    first = export(env, b"cam v1")
+    callbacks = _queue_export_update(env, b"cam v2")
+    real = st.copy_to_temp
+
+    def temp_written_then_row_moves_on(src, dest, expected_hash):
+        tmp = real(src, dest, expected_hash)
+        File.objects.filter(pk=first.pk).update(hash=_sha(b"cam v3"))
+        return tmp
+
+    monkeypatch.setattr(st, "copy_to_temp", temp_written_then_row_moves_on)
+    with caplog.at_level(logging.INFO, logger="files.storage"):
+        for callback in callbacks:
+            callback()
+
+    f = File.objects.get(pk=first.pk)
+    assert on_disk(env, f) == b"cam v1"  # destination untouched
+    assert _leftover_temps(env, f) == []
+    assert f.save_status == "pending"  # not overwritten by the stale copy
+    assert "superseded" in caplog.text
+
+
+@pytest.mark.django_db
+def test_a_failed_copy_does_not_mark_failed_when_the_row_moved_on(env, monkeypatch):
+    import files.storage as st
+    from files.storage import CopyError
+
+    first = export(env, b"cam v1")
+    callbacks = _queue_export_update(env, b"cam v2")
+
+    def row_moves_on_then_copy_fails(src, dest, expected_hash):
+        File.objects.filter(pk=first.pk).update(hash=_sha(b"cam v3"))
+        raise CopyError(f"disk full writing {dest}")
+
+    monkeypatch.setattr(st, "copy_to_temp", row_moves_on_then_copy_fails)
+    for callback in callbacks:
+        callback()
+    assert File.objects.get(pk=first.pk).save_status == "pending"
+
+
+@pytest.mark.django_db
+def test_a_failed_copy_marks_failed_when_the_row_still_matches(env, monkeypatch):
+    import files.storage as st
+    from files.storage import CopyError
+
+    first = export(env, b"cam v1")
+    callbacks = _queue_export_update(env, b"cam v2")
+
+    def fails(src, dest, expected_hash):
+        raise CopyError(f"disk full writing {dest}")
+
+    monkeypatch.setattr(st, "copy_to_temp", fails)
+    for callback in callbacks:
+        callback()
+    f = File.objects.get(pk=first.pk)
+    assert f.save_status == "copy_failed"
+    assert on_disk(env, f) == b"cam v1"
+
+
 @pytest.mark.django_db(transaction=True)
-def test_a_reexport_waits_while_the_same_row_is_being_copied(env, monkeypatch):
-    import time
+def test_no_transaction_is_open_while_the_bytes_are_copied(env, monkeypatch):
+    import files.storage as st
+    from files.tasks import copy_to_production
 
-    import files.services as svc
-
-    export(env, b"cam v1")
     seen = {}
-    real = svc.copy_into_place
+    real_copy, real_swap = st.copy_to_temp, st.swap_into_place
 
-    def second_upload():
-        try:
-            upload_file(
-                uploaded_file=SimpleUploadedFile("scene.ma", b"cam v3, the second contender"),
-                task=env.task, role="export", file_type_name="ma",
-                declared_hash=_sha(b"cam v3, the second contender"),
-                user=env.user, export_name="camera",
-            )
-        finally:
-            connection.close()
+    def copy(*args):
+        seen.setdefault("copy", []).append(connection.in_atomic_block)
+        return real_copy(*args)
 
-    def copy_then_check(src, dest, expected_hash):
-        if "thread" not in seen:  # only the first copy (v2's) starts the rival
-            seen["thread"] = threading.Thread(target=second_upload)
-            seen["thread"].start()
-            time.sleep(0.5)
-            seen["blocked_during_copy"] = seen["thread"].is_alive()
-        return real(src, dest, expected_hash)
+    def swap(*args):
+        seen.setdefault("swap", []).append(connection.in_atomic_block)
+        return real_swap(*args)
 
-    monkeypatch.setattr(svc, "copy_into_place", copy_then_check)
-    export(env, b"cam v2")
-    seen["thread"].join()
+    monkeypatch.setattr(st, "copy_to_temp", copy)
+    monkeypatch.setattr(st, "swap_into_place", swap)
 
-    assert seen["blocked_during_copy"], "the rival update ran while v2's copy held the row"
-    f = File.objects.get(role="export", task=env.task)
-    assert on_disk(env, f) == b"cam v3, the second contender"
-    assert f.hash == _sha(on_disk(env, f)) and f.save_status == "copy_successful"
+    f = export(env, b"cam v1")  # inline copy
+    export(env, b"cam v2")  # in-place update, inline copy
+    File.objects.filter(pk=f.pk).update(save_status="pending")
+    copy_to_production.apply(args=(f.id, File.objects.get(pk=f.pk).hash))  # celery path
+
+    assert seen["copy"] == [False, False, False]  # the slow part: no transaction
+    assert seen["swap"] == [True, True, True]  # only the short swap-and-record is in one

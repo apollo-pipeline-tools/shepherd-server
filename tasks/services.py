@@ -1,5 +1,6 @@
 import logging
 import os
+import uuid
 from time import sleep
 from typing import List
 
@@ -68,6 +69,60 @@ def reserve_commit(task, person, message="", metadata=""):
         )
 
 
+# Roles stored against a commit (named with its number); exports may be too
+COMMIT_ROLES = ("wip", "preview")
+
+
+def link_file(record, file_obj, *, exclusive=False):
+    """
+    Link a file to a Version or a Commit (both have a `files` M2M). Idempotent.
+    With exclusive=True the file is first unlinked from every other version and
+    commit, so it ends up on `record` only (used for exports, which live on at most
+    one record at a time).
+    """
+    if exclusive:
+        for manager in (file_obj.versions, file_obj.commits):
+            stale = manager.all()
+            if isinstance(record, manager.model):
+                stale = stale.exclude(pk=record.pk)
+            stale = list(stale)
+            if stale:
+                manager.remove(*stale)
+    record.files.add(file_obj)
+
+
+def link_commit_previews(version, commit):
+    """Link the commit's active previews to the version. The same File rows: no copies."""
+    previews = list(commit.files.filter(role="preview", deleted_at__isnull=True))
+    for preview in previews:
+        link_file(version, preview)
+
+
+class CommitHasFilesError(Exception):
+    """A commit with stored wip/preview files can't be deleted: they would be orphaned."""
+
+    def __init__(self, files):
+        self.files = files
+        super().__init__("This commit still has wip or preview files; they would be orphaned.")
+
+
+def delete_commit(commit):
+    """
+    Hard-delete a commit (Commit rows are not soft-deleted). Refused while it holds an
+    active wip or preview file, since removing the M2M rows would leave those files
+    reachable from nothing. Exports are task outputs and are just unlinked.
+    The check runs under the same Commit-row lock the uploads take.
+    """
+    with transaction.atomic():
+        locked = Commit.objects.select_for_update().get(pk=commit.pk)
+        held = list(
+            locked.files.filter(role__in=("wip", "preview"), deleted_at__isnull=True)
+        )
+        if held:
+            raise CommitHasFilesError(held)
+        locked.delete()
+
+
 # Linked to a version without being part of what its publish finalized
 ATTACHED_ROLES = ("master", "export", "preview")
 
@@ -76,13 +131,48 @@ def _active_publish_files(version):
     return version.files.filter(role="publish", deleted_at__isnull=True)
 
 
-def finalize_publish(version, file_ids):
+class InvalidCommitError(ValidationError):
+    """The commit given to finalize_publish doesn't exist or belongs to another task."""
+
+
+def _resolve_commit(version, commit_id):
+    if commit_id in (None, ""):
+        return None
+    try:
+        commit_pk = uuid.UUID(str(commit_id))
+    except ValueError:
+        raise InvalidCommitError("commit_id is not a valid id.") from None
+    commit = Commit.objects.filter(pk=commit_pk, task_id=version.task_id).first()
+    if commit is None:
+        raise InvalidCommitError("commit_id does not belong to this version's task.")
+    return commit
+
+
+def _link_commit(version, commit):
+    """Record which commit this version was published from (idempotent)."""
+    with transaction.atomic():
+        commit = Commit.objects.select_for_update().get(pk=commit.pk)
+        if commit.version_id not in (None, version.pk):
+            raise ValidationError("That commit is already linked to another version.")
+        if commit.version_id is None:
+            commit.version = version
+            commit.save(update_fields=["version"])
+
+
+def finalize_publish(version, file_ids, commit_id=None):
     """
     Links already-uploaded files to a reserved version, marks it complete and
     points the task's master at it. A version needs exactly one active publish
     file. Naturally idempotent -- a retried finalize with the same file set
     returns the current state instead of erroring.
+
+    commit_id (optional) is the WIP commit the publish was made from: it must be
+    one of this task's commits, and gets linked to the version in the same
+    transaction as the completion. The commit's active previews are linked to the
+    version too (same File rows, nothing copied); without a commit_id the version
+    has no previews.
     """
+    commit = _resolve_commit(version, commit_id)
     requested_ids = {str(fid) for fid in file_ids}
     files = File.objects.filter(id__in=file_ids)
 
@@ -99,6 +189,9 @@ def finalize_publish(version, file_ids):
             str(f.id) for f in files.exclude(role__in=ATTACHED_ROLES)
         }
         if current_ids == requested_core:
+            if commit is not None:
+                _link_commit(version, commit)
+                link_commit_previews(version, commit)
             return version
         raise ValidationError(
             "Version is already complete with a different set of files."
@@ -134,6 +227,9 @@ def finalize_publish(version, file_ids):
         version.publish_status = "complete"
         version.save(update_fields=["publish_status"])
         point_master(version)
+        if commit is not None:
+            _link_commit(version, commit)
+            link_commit_previews(version, commit)
 
     return version
 
@@ -286,25 +382,43 @@ def _resolve(task, *, role, ext, version_number=None, export_name="", suffix="")
     }
 
 
-def generate_path(version, role, ext, export_name="", suffix="", *, task=None):
+def generate_path(version, role, ext, export_name="", suffix="", *, task=None, commit=None):
     """
     Thin wrapper over naming.resolve_path. All paths are relative to the project root_dir.
 
-    Exports are version-free: the version is optional and never reaches the path.
-    Every other role needs the version. `task` is only needed when there is no
-    version; given both, they must agree.
+    Exports are version-free; they may belong to a version or a commit, never both.
+    WIP files and previews belong to a commit, which stands in for the version
+    (version_number = commit.number) and fixes the task; a preview never takes a
+    version. Every other role needs the version. `task` is only needed when there is
+    no version; given more than one of version/task/commit, they must agree.
     """
-    if role == "wip":
-        raise ValidationError("WIP paths come from commits; not supported yet")
     if role == "master":
         raise ValidationError("The master role is server-only and cannot be uploaded")
-    if version is None and task is None:
+    if role in COMMIT_ROLES:
+        if commit is None:
+            raise ValidationError(f"A commit is required for the '{role}' role.")
+        if role == "preview" and version is not None:
+            raise ValidationError("A preview belongs to a commit, not a version.")
+    elif commit is not None and role != "export":
+        raise ValidationError(f"A commit does not apply to the '{role}' role.")
+    if role == "export" and version is not None and commit is not None:
+        raise ValidationError("An export takes a version or a commit, not both.")
+    if version is None and task is None and commit is None:
         raise ValidationError("A version (or, for exports, a task) is required.")
-    if version is None and role != "export":
+    if version is None and role not in ("export", *COMMIT_ROLES):
         raise ValidationError(f"A version is required for the '{role}' role.")
-    if version is not None and task is not None and version.task_id != task.pk:
-        raise ValidationError("The version does not belong to the task.")
-    task_id = task.pk if task is not None else version.task_id
+    task_ids = {
+        x
+        for x in (
+            version.task_id if version is not None else None,
+            task.pk if task is not None else None,
+            commit.task_id if commit is not None else None,
+        )
+        if x is not None
+    }
+    if len(task_ids) != 1:
+        raise ValidationError("The version, commit and task do not belong together.")
+    (task_id,) = task_ids
 
     ext = (ext or "").strip().lstrip(".").lower()
     if not ext or not FileType.objects.filter(
@@ -320,7 +434,13 @@ def generate_path(version, role, ext, export_name="", suffix="", *, task=None):
         task,
         role=role,
         ext=ext,
-        version_number=None if role == "export" else version.version,
+        version_number=(
+            None
+            if role == "export"
+            else commit.number
+            if role in COMMIT_ROLES
+            else version.version
+        ),
         export_name=export_name,
         suffix=suffix,
     )

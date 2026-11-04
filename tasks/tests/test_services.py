@@ -241,7 +241,7 @@ def test_generate_path_returns_name_directory_path():
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("role", ["wip", "master"])
-def test_generate_path_refuses_wip_and_master(role):
+def test_generate_path_refuses_master_and_wip_without_a_commit(role):
     with pytest.raises(ValidationError):
         generate_path(shot_version(), role=role, ext="ma")
 

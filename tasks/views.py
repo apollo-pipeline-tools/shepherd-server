@@ -37,9 +37,13 @@ from tasks.serializers import (
     VersionSerializer,
 )
 from tasks.services import (
+    COMMIT_ROLES,
     assign_task,
     finalize_publish,
     generate_path,
+    CommitHasFilesError,
+    InvalidCommitError,
+    delete_commit,
     PublishNotReadyError,
     point_master,
     reserve_commit,
@@ -185,15 +189,25 @@ class TaskViewSet(viewsets.ModelViewSet):
     def generate_path_action(self, request, pk=None):
         task = self.get_object()
         role = request.data.get("role")
-        version = None
-        if request.data.get("version_id") or role != "export":
-            # exports are version-free, so only they may leave version_id out
+        version = commit = None
+        if request.data.get("version_id") or role not in ("export", *COMMIT_ROLES):
+            # exports, wip files and previews don't need a version; every other role does
             version = get_object_or_404(
                 Version, pk=request.data.get("version_id"), task=task
+            )
+        if role in COMMIT_ROLES and not request.data.get("commit_id"):
+            return Response(
+                {"detail": f"commit_id is required for {role} files."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if request.data.get("commit_id") and role in ("export", *COMMIT_ROLES):
+            commit = get_object_or_404(
+                Commit, pk=request.data.get("commit_id"), task=task
             )
         result = generate_path(
             version=version,
             task=task,
+            commit=commit,
             role=role,
             ext=request.data.get("file_type"),
             export_name=request.data.get("export_name"),
@@ -209,7 +223,13 @@ class TaskViewSet(viewsets.ModelViewSet):
             Version, pk=request.data.get("version_id"), task=task
         )
         try:
-            version = finalize_publish(version, request.data.get("file_ids", []))
+            version = finalize_publish(
+                version,
+                request.data.get("file_ids", []),
+                commit_id=request.data.get("commit_id"),
+            )
+        except InvalidCommitError as e:
+            return Response({"detail": str(e)}, status=status.HTTP_400_BAD_REQUEST)
         except ValidationError as e:
             return Response({"detail": str(e)}, status=status.HTTP_409_CONFLICT)
         return Response(VersionSerializer(version).data)
@@ -246,7 +266,6 @@ class VersionViewSet(
         "create": "staff",
         "update": "staff",
         "partial_update": "staff",
-        "destroy": "supervisor",
         "files": "staff",
         "export_to_library": "staff",
     }
@@ -283,9 +302,14 @@ class VersionViewSet(
 
 
 class CommitViewSet(viewsets.ModelViewSet):
-    queryset = Commit.objects.all()
+    queryset = Commit.objects.all().prefetch_related("files").order_by("-created_at", "id")
     serializer_class = CommitSerializer
-    permission_classes = [permissions.IsAuthenticated, ActionTierPermission]
+    permission_classes = [
+        permissions.IsAuthenticated,
+        ActionTierPermission,
+        IsAuthorOrModerator,
+    ]
+    author_field = "person"  # for IsAuthorOrModerator: edit/delete by author or supervisor
     filter_backends = [DjangoFilterBackend, OrderingFilter, AccessScopeFilterBackend]
     filterset_fields = ["task"]
     ordering_fields = ["number", "created_at"]
@@ -294,7 +318,7 @@ class CommitViewSet(viewsets.ModelViewSet):
         "retrieve": "staff",
         "create": "staff",
         "update": "staff",
-        "destroy": "supervisor",
+        "destroy": "staff",
     }
     client_project_lookup_paths = [  # noqa: RUF012
         "task__cut_unit__project",
@@ -316,6 +340,22 @@ class CommitViewSet(viewsets.ModelViewSet):
             metadata=request.data.get("metadata", {}),
         )
         return Response(CommitSerializer(commit).data, status=status.HTTP_201_CREATED)
+
+    def destroy(self, request, *args, **kwargs):
+        # commits are hard-deleted; one that still holds wip/preview files is refused
+        commit = self.get_object()
+        try:
+            delete_commit(commit)
+        except CommitHasFilesError as exc:
+            return Response(
+                {
+                    "code": "commit_has_files",
+                    "detail": str(exc),
+                    "files": [str(f.id) for f in exc.files],
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class CommentViewSet(viewsets.ModelViewSet):

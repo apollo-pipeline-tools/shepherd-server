@@ -69,6 +69,18 @@ def test_tiers_name_real_tiers():
     assert not problems, "\n".join(problems)
 
 
+def test_no_tier_for_an_unrouted_action():
+    """A tier key with no route is dead config that would silently apply if a route appeared."""
+    stale = []
+    for cls, actions in _routed_views().items():
+        if cls.__name__ in OPT_OUT:
+            continue
+        for action in getattr(cls, "action_tiers", None) or {}:
+            if action not in actions:
+                stale.append(f"{cls.__name__}.{action}")
+    assert not stale, "Tiers for actions that are not routed:\n  " + "\n  ".join(stale)
+
+
 @pytest.mark.parametrize("name", sorted(OPT_OUT - {"APIRootView"}))
 def test_opt_out_views_do_not_use_the_tier_permission(name):
     cls = next(c for c in _routed_views() if c.__name__ == name)

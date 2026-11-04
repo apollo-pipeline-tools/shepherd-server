@@ -1,5 +1,6 @@
 from rest_framework import serializers
 
+from core.serializers import ClientHiddenFieldsMixin
 from files.models import File, FileType, LinkFile, Annotation
 
 
@@ -10,7 +11,10 @@ class FileTypeSerializer(serializers.ModelSerializer):
         read_only_fields = ["id"]
 
 
-class FileSerializer(serializers.ModelSerializer):
+class FileSerializer(ClientHiddenFieldsMixin, serializers.ModelSerializer):
+    # the origin may be a staff-only file (a wip scene), so clients get no id for it
+    client_hidden_fields = ("source",)
+
     class Meta:
         model = File
         fields = [
