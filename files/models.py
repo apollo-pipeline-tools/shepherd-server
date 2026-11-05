@@ -187,6 +187,14 @@ class Annotation(BaseModel):
 
     file = models.ForeignKey(File, on_delete=models.CASCADE, related_name="annotations")
     annotations = models.JSONField(default=dict)
+    # set from the request on create; edits are author-only (see IsAuthorOrModerator)
+    author = models.ForeignKey(
+        "users.User",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="annotations",
+    )
 
     def __str__(self):
         return f"Annotations for {self.file.name}"

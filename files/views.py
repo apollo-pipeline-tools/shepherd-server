@@ -7,7 +7,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 
 from core.filters import AccessScopeFilterBackend
-from core.permissions import IsAdminOrReadOnly, ActionTierPermission
+from core.permissions import ActionTierPermission, IsAdminOrReadOnly, IsAuthorOrModerator
 from core.services import scope_queryset
 from files.filters import FileFilter
 from files.models import Annotation, File, FileType, LinkFile
@@ -192,11 +192,16 @@ class FileViewSet(
 
 
 class LinkFileViewSet(viewsets.ModelViewSet):
-    queryset = LinkFile.objects.all()
+    queryset = LinkFile.objects.all().order_by("-created_at", "id")
     serializer_class = LinkFileSerializer
     permission_classes = [permissions.IsAuthenticated, ActionTierPermission]
-    filter_backends = [DjangoFilterBackend]
+    filter_backends = [DjangoFilterBackend, AccessScopeFilterBackend]
     filterset_fields = ["source", "target"]
+    # scoped through the linking file's task, like FileViewSet (staff-only, so no client filter)
+    client_project_lookup_paths = [
+        "source__task__cut_unit__project",
+        "source__task__asset_variation__head__project",
+    ]
     action_tiers = {
         "list": "staff",
         "retrieve": "staff",
@@ -207,11 +212,24 @@ class LinkFileViewSet(viewsets.ModelViewSet):
 
 
 class AnnotationViewSet(viewsets.ModelViewSet):
-    queryset = Annotation.objects.all()
+    queryset = Annotation.objects.all().order_by("-created_at", "id")
     serializer_class = AnnotationSerializer
-    permission_classes = [permissions.IsAuthenticated, ActionTierPermission]
-    filter_backends = [DjangoFilterBackend]
+    # any staff member in the project can view and create; edit is author-only,
+    # delete is author or supervisor
+    permission_classes = [
+        permissions.IsAuthenticated,
+        ActionTierPermission,
+        IsAuthorOrModerator,
+    ]
+    filter_backends = [DjangoFilterBackend, AccessScopeFilterBackend]
     filterset_fields = ["file"]
+    client_project_lookup_paths = [
+        "file__task__cut_unit__project",
+        "file__task__asset_variation__head__project",
+    ]
+
+    def perform_create(self, serializer):
+        serializer.save(author=self.request.user)
     action_tiers = {
         "list": "staff",
         "retrieve": "staff",

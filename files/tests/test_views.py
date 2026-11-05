@@ -176,6 +176,7 @@ def test_linkfile_prevents_self_reference(api_client):
 def test_annotation_create_and_retrieve(api_client):
     user = UserFactory()
     file_obj = FileFactory()
+    file_obj.project.team.add(user)  # annotations are scoped to the file's project
     api_client.force_authenticate(user=user)
 
     create = api_client.post(

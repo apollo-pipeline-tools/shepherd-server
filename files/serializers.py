@@ -1,5 +1,6 @@
 from rest_framework import serializers
 
+from core.serializers import ImmutableFieldsMixin, ScopedRelatedFieldsMixin
 from files.models import File, FileType, LinkFile, Annotation
 
 
@@ -46,7 +47,13 @@ class FileSerializer(serializers.ModelSerializer):
         read_only_fields = fields  # It's entirely read only because the record is created using the upload_file method
 
 
-class LinkFileSerializer(serializers.ModelSerializer):
+class LinkFileSerializer(ScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    # both ends must be files the user can see; an out-of-scope id is the usual 400
+    scoped_fields = {  # noqa: RUF012
+        "source": "files.views.FileViewSet",
+        "target": "files.views.FileViewSet",
+    }
+
     class Meta:
         model = LinkFile
         fields = ["id", "source", "target", "metadata"]
@@ -60,8 +67,14 @@ class LinkFileSerializer(serializers.ModelSerializer):
         return attrs
 
 
-class AnnotationSerializer(serializers.ModelSerializer):
+class AnnotationSerializer(
+    ScopedRelatedFieldsMixin, ImmutableFieldsMixin, serializers.ModelSerializer
+):
+    scoped_fields = {"file": "files.views.FileViewSet"}  # noqa: RUF012
+    immutable_fields = ("file",)
+
     class Meta:
         model = Annotation
-        fields = ["id", "file", "annotations"]
-        read_only_fields = ["id"]
+        fields = ["id", "file", "annotations", "author"]
+        # the author is the requesting user, set in the view
+        read_only_fields = ["id", "author"]
