@@ -9,6 +9,7 @@ from rest_framework.response import Response
 from core.filters import AccessScopeFilterBackend
 from core.permissions import IsAdminOrReadOnly, ActionTierPermission
 from core.services import scope_queryset
+from files.filters import FileFilter
 from files.models import Annotation, File, FileType, LinkFile
 from files.serializers import (
     AnnotationSerializer,
@@ -52,7 +53,7 @@ class FileViewSet(
     serializer_class = FileSerializer
     permission_classes = [permissions.IsAuthenticated, ActionTierPermission]
     filter_backends = [DjangoFilterBackend, AccessScopeFilterBackend]
-    filterset_fields = ["type", "role", "upload_status", "source"]  # ?source= lists what was made from a file
+    filterset_class = FileFilter  # also ?task=, ?cut_unit=, ?asset_variation=; ?source= lists what was made from a file
     client_project_lookup_paths = [
         "task__cut_unit__project",
         "task__asset_variation__head__project",
