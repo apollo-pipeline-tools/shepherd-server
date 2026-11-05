@@ -3,7 +3,6 @@ from django.shortcuts import get_object_or_404
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import mixins, permissions, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import PermissionDenied
 from rest_framework.filters import OrderingFilter
 from rest_framework.response import Response
 
@@ -42,6 +41,7 @@ from tasks.services import (
     finalize_publish,
     generate_path,
     CommitHasFilesError,
+    SourceMismatchError,
     InvalidCommitError,
     delete_commit,
     PublishNotReadyError,
@@ -230,6 +230,11 @@ class TaskViewSet(viewsets.ModelViewSet):
             )
         except InvalidCommitError as e:
             return Response({"detail": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+        except SourceMismatchError as e:
+            return Response(
+                {"code": "source_mismatch", "detail": str(e)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         except ValidationError as e:
             return Response({"detail": str(e)}, status=status.HTTP_409_CONFLICT)
         return Response(VersionSerializer(version).data)
@@ -309,7 +314,7 @@ class CommitViewSet(viewsets.ModelViewSet):
         ActionTierPermission,
         IsAuthorOrModerator,
     ]
-    author_field = "person"  # for IsAuthorOrModerator: edit/delete by author or supervisor
+    author_field = "person"  # for IsAuthorOrModerator: edit by author, delete by author or supervisor
     filter_backends = [DjangoFilterBackend, OrderingFilter, AccessScopeFilterBackend]
     filterset_fields = ["task"]
     ordering_fields = ["number", "created_at"]
@@ -395,11 +400,6 @@ class CommentViewSet(viewsets.ModelViewSet):
             serializer.save(author=self.request.user, is_client_visible=True)
         else:
             serializer.save(author=self.request.user)
-
-    def perform_update(self, serializer):
-        if serializer.instance.author_id != self.request.user.id:
-            raise PermissionDenied("You can only edit your own comments.")
-        serializer.save()
 
     @action(detail=True, methods=["post"])
     def reply(self, request, pk=None):

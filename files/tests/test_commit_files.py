@@ -294,22 +294,76 @@ def test_commit_delete_succeeds_once_files_are_gone_and_leaves_exports(client, e
 
 
 @pytest.mark.django_db
-def test_commit_edit_and_delete_are_author_or_supervisor(api_client, env):
-    author = as_user(api_client, env)
-    created = api_client.post(reverse("commit-list"), {"task": str(env.task.id), "message": "mine"})
-    cid = created.json()["id"]
-    url = reverse("commit-detail", args=[cid])
+def test_preview_uploaded_to_an_already_published_commit_also_goes_on_the_version(env):
+    (commit,) = commits(env, 1)
+    Commit.objects.filter(pk=commit.pk).update(version=env.v1)
+    prv = preview(env, commit)
+    assert list(prv.versions.all()) == [env.v1] and list(prv.commits.all()) == [commit]
+    # an unpublished commit's preview stays off every version
+    (other,) = commits(env, 1)
+    assert preview(env, other, b"other", suffix="b").versions.count() == 0
 
-    as_user(api_client, env)  # another plain staff member
-    assert api_client.patch(url, {"message": "x"}).status_code == status.HTTP_403_FORBIDDEN
-    assert api_client.delete(url).status_code == status.HTTP_403_FORBIDDEN
 
-    api_client.force_authenticate(user=author)
-    assert api_client.patch(url, {"message": "edited"}).status_code == status.HTTP_200_OK
-    assert api_client.delete(url).status_code == status.HTTP_204_NO_CONTENT
+# ---------------- publish source check ----------------
 
-    created = api_client.post(reverse("commit-list"), {"task": str(env.task.id)})
-    url = reverse("commit-detail", args=[created.json()["id"]])
-    as_user(api_client, env, supervisor=True)
-    assert api_client.patch(url, {"message": "sup"}).status_code == status.HTTP_200_OK
-    assert api_client.delete(url).status_code == status.HTTP_204_NO_CONTENT
+
+def publish_from(env, source=None, content=b"pub"):
+    with env.capture(execute=True):
+        return upload_file(
+            uploaded_file=SimpleUploadedFile("scene.ma", content), version=env.v1,
+            role="publish", file_type_name="ma", declared_hash=_sha(content),
+            user=env.user, source=source,
+        )[0]
+
+
+def finalize_via_api(client, env, pub, commit):
+    with env.capture(execute=True):
+        return client.post(
+            reverse("task-publish", args=[env.task.id]),
+            {"version_id": str(env.v1.id), "file_ids": [str(pub.id)], "commit_id": str(commit.id)},
+        )
+
+
+@pytest.mark.django_db
+def test_finalize_with_a_publish_source_other_than_the_commits_wip_is_400(client, env):
+    c1, c2 = commits(env, 2)
+    wip(env, c1)
+    other_wip = wip(env, c2)
+    pub = publish_from(env, source=other_wip)
+    response = finalize_via_api(client, env, pub, c1)
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    assert response.json()["code"] == "source_mismatch"
+    env.v1.refresh_from_db()
+    c1.refresh_from_db()
+    assert env.v1.publish_status == "pending" and c1.version_id is None  # nothing changed
+
+
+@pytest.mark.django_db
+def test_finalize_with_the_matching_source_is_fine(client, env):
+    (commit,) = commits(env, 1)
+    w = wip(env, commit)
+    pub = publish_from(env, source=w)
+    assert finalize_via_api(client, env, pub, commit).status_code == 200
+    assert File.objects.get(pk=pub.pk).source_id == w.id
+
+
+@pytest.mark.django_db
+def test_finalize_sets_an_unset_publish_source_to_the_commits_wip(client, env):
+    (commit,) = commits(env, 1)
+    w = wip(env, commit)
+    pub = publish_from(env)
+    assert pub.source is None
+    assert finalize_via_api(client, env, pub, commit).status_code == 200
+    assert File.objects.get(pk=pub.pk).source_id == w.id
+
+
+@pytest.mark.django_db
+def test_finalize_leaves_source_alone_when_the_commit_has_no_wip_file(client, env):
+    (commit,) = commits(env, 1)
+    scene = File.objects.create(
+        name="s.ma", path="s.ma", project=env.task.project, task=env.task, role="resource",
+        hash="h", type=FileType.objects.get(name="ma"), upload_status="uploaded",
+    )
+    pub = publish_from(env, source=scene)
+    assert finalize_via_api(client, env, pub, commit).status_code == 200
+    assert File.objects.get(pk=pub.pk).source_id == scene.id

@@ -1,6 +1,5 @@
 from rest_framework import serializers
 
-from core.serializers import ClientHiddenFieldsMixin
 from files.models import File, FileType, LinkFile, Annotation
 
 
@@ -11,9 +10,19 @@ class FileTypeSerializer(serializers.ModelSerializer):
         read_only_fields = ["id"]
 
 
-class FileSerializer(ClientHiddenFieldsMixin, serializers.ModelSerializer):
-    # the origin may be a staff-only file (a wip scene), so clients get no id for it
-    client_hidden_fields = ("source",)
+class FileSerializer(serializers.ModelSerializer):
+    # clients see `source` only when it points at a publish or master file; the
+    # origin may be a staff-only file (a wip scene), and then they get null
+    CLIENT_SOURCE_ROLES = ("publish", "master")
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        request = self.context.get("request")
+        if getattr(getattr(request, "user", None), "is_client", False):
+            source = instance.source
+            if source is None or source.deleted_at or source.role not in self.CLIENT_SOURCE_ROLES:
+                data["source"] = None
+        return data
 
     class Meta:
         model = File

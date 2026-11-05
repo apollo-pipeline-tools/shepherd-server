@@ -258,7 +258,7 @@ def upload_file(
             elif role in COMMIT_ROLES:
                 # lock the commit: one wip file each, and delete_commit can't slip in
                 # between the check and the link
-                Commit.objects.select_for_update().get(pk=commit.pk)
+                locked_commit = Commit.objects.select_for_update().get(pk=commit.pk)
                 already = _active_wip_file(commit) if role == "wip" else None
                 if already and already.path == path and already.hash == actual_hash:
                     deduped = already  # an identical upload won while we were staging
@@ -284,6 +284,9 @@ def upload_file(
                     uploaded_by=user,
                 )
                 link_file(record, file_obj)
+                if role == "preview" and locked_commit.version_id is not None:
+                    # the commit is already published: its preview goes on the version too
+                    link_file(locked_commit.version, file_obj)
     except (PublishExistsError, WipExistsError):
         os.remove(staging_path)
         raise

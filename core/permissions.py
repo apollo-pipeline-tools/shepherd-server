@@ -24,20 +24,18 @@ class IsSupervisorOrReadOnly(permissions.BasePermission):
 
 class IsAuthorOrModerator(permissions.BasePermission):
     """
-    Edit/delete limited to the object's author or a supervisor. The author field is
-    "author" unless the view sets `author_field` (Commit uses "person").
+    Edit is limited to the object's author; delete to the author or a supervisor.
+    Used by CommentViewSet and CommitViewSet. The author field is "author" unless
+    the view sets `author_field` (Commit uses "person").
     """
 
-    guarded_actions = ("update", "partial_update", "destroy")
-
     def has_object_permission(self, request, view, obj):
-        if view.action not in self.guarded_actions:
+        if view.action not in ("update", "partial_update", "destroy"):
             return True
         field = getattr(view, "author_field", "author")
-        return (
-            getattr(obj, f"{field}_id") == request.user.id
-            or request.user.is_supervisor
-        )
+        if getattr(obj, f"{field}_id") == request.user.id:
+            return True
+        return view.action == "destroy" and request.user.is_supervisor
 
 
 class ActionTierPermission(permissions.BasePermission):

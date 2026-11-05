@@ -175,25 +175,46 @@ def test_source_survives_the_source_wip_file_being_pruned(client, env):
     assert publish_file.source_id == files[0].id  # provenance row is still there
 
 
-@pytest.mark.django_db
-def test_clients_do_not_get_the_source_id(api_client, env):
-    scene = a_scene(env)
-    (commit,) = commits(env, 1)
+def as_client(api_client, env):
+    env.task.status.is_client_allowed = True
+    env.task.status.save()
+    client_user = UserFactory(role=ClientRoleFactory())
+    env.task.project.clients.add(client_user)
+    api_client.force_authenticate(user=client_user)
+    return api_client
+
+
+def published(env, source):
     from files.services import upload_file
 
     with env.capture(execute=True):
         pub = upload_file(
             uploaded_file=SimpleUploadedFile("scene.ma", b"pub"), version=env.v1,
             role="publish", file_type_name="ma", declared_hash=_sha(b"pub"),
-            user=env.user, source=scene,
+            user=env.user, source=source,
         )[0]
     with env.capture(execute=True):
         finalize_publish(env.v1, [pub.id])
-    env.task.status.is_client_allowed = True
-    env.task.status.save()
-    client_user = UserFactory(role=ClientRoleFactory())
-    env.task.project.clients.add(client_user)
-    api_client.force_authenticate(user=client_user)
-    rows = api_client.get(reverse("file-list")).json()["results"]
-    assert {r["role"] for r in rows} == {"publish", "master"}
-    assert all("source" not in r for r in rows)
+    return pub
+
+
+@pytest.mark.django_db
+def test_client_sees_the_masters_source(api_client, env):
+    pub = published(env, None)
+    master = File.objects.get(task=env.task, role="master")
+    as_client(api_client, env)
+    detail = api_client.get(reverse("file-detail", args=[master.id])).json()
+    assert detail["source"] == str(pub.id)  # a publish file: visible to clients
+
+
+@pytest.mark.django_db
+def test_client_gets_null_source_when_it_is_not_a_publish_or_master(api_client, env):
+    (commit,) = commits(env, 1)
+    w = wip(env, commit)
+    pub = published(env, w)
+    assert File.objects.get(pk=pub.pk).source_id == w.id
+    as_client(api_client, env)
+    rows = {r["role"]: r for r in api_client.get(reverse("file-list")).json()["results"]}
+    assert set(rows) == {"publish", "master"}
+    assert rows["publish"]["source"] is None  # the source is a staff-only wip file
+    assert rows["master"]["source"] == str(pub.id)

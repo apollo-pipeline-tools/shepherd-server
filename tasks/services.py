@@ -148,6 +148,37 @@ def _resolve_commit(version, commit_id):
     return commit
 
 
+class SourceMismatchError(Exception):
+    """The publish file says it was made from something other than the commit's wip file."""
+
+
+def _publish_source_check(files, commit):
+    """
+    Returns (publish_files, wip) for a finalize with a commit. A publish file whose
+    source is set must be the commit's wip file (when the commit has one; with no
+    wip file stored there is nothing to compare against). Raised before anything changes.
+    """
+    wip = commit.files.filter(role="wip", deleted_at__isnull=True).first()
+    publishes = list(files.filter(role="publish", deleted_at__isnull=True))
+    if wip is not None:
+        for f in publishes:
+            if f.source_id is not None and f.source_id != wip.pk:
+                raise SourceMismatchError(
+                    f"The publish file was made from another file, not this commit's wip file ({wip.pk})."
+                )
+    return publishes, wip
+
+
+def _set_publish_source(publishes, wip):
+    """An unset source on the publish file becomes the commit's wip file."""
+    if wip is None:
+        return
+    for f in publishes:
+        if f.source_id is None:
+            f.source = wip
+            f.save(update_fields=["source"])
+
+
 def _link_commit(version, commit):
     """Record which commit this version was published from (idempotent)."""
     with transaction.atomic():
@@ -170,7 +201,8 @@ def finalize_publish(version, file_ids, commit_id=None):
     one of this task's commits, and gets linked to the version in the same
     transaction as the completion. The commit's active previews are linked to the
     version too (same File rows, nothing copied); without a commit_id the version
-    has no previews.
+    has no previews. The publish file's source must be that commit's wip file
+    (SourceMismatchError otherwise); an unset one is set to it.
     """
     commit = _resolve_commit(version, commit_id)
     requested_ids = {str(fid) for fid in file_ids}
@@ -178,6 +210,10 @@ def finalize_publish(version, file_ids, commit_id=None):
 
     if files.count() != len(requested_ids):
         raise ValidationError("One or more file_ids do not exist.")
+
+    publishes = wip = None
+    if commit is not None:
+        publishes, wip = _publish_source_check(files, commit)
 
     if version.publish_status == "complete":
         # the master, exports and previews can be linked to the version at any time;
@@ -190,6 +226,7 @@ def finalize_publish(version, file_ids, commit_id=None):
         }
         if current_ids == requested_core:
             if commit is not None:
+                _set_publish_source(publishes, wip)
                 _link_commit(version, commit)
                 link_commit_previews(version, commit)
             return version
@@ -228,6 +265,7 @@ def finalize_publish(version, file_ids, commit_id=None):
         version.save(update_fields=["publish_status"])
         point_master(version)
         if commit is not None:
+            _set_publish_source(publishes, wip)
             _link_commit(version, commit)
             link_commit_previews(version, commit)
 

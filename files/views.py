@@ -48,7 +48,7 @@ class FileTypeViewSet(viewsets.ModelViewSet):
 class FileViewSet(
     mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet
 ):
-    queryset = File.objects.all().order_by("-created_at", "id")
+    queryset = File.objects.all().select_related("source").order_by("-created_at", "id")
     serializer_class = FileSerializer
     permission_classes = [permissions.IsAuthenticated, ActionTierPermission]
     filter_backends = [DjangoFilterBackend, AccessScopeFilterBackend]
