@@ -93,7 +93,7 @@ def test_source_must_exist_be_active_and_be_in_the_same_project(client, env):
                       source_file_id="11111111-1111-1111-1111-111111111111")
     assert unknown.status_code == 404
 
-    other = shot_version(project_code="other", root_dir=str(env.root) + "-other")
+    other = shot_version(project_code="other", root_dir="other")
     other.task.project.team.add(env.user)
     (other_commit,) = commits(env, 1, task=other.task)
     foreign_scene = File.objects.create(
@@ -111,7 +111,7 @@ def test_source_must_exist_be_active_and_be_in_the_same_project(client, env):
 
 @pytest.mark.django_db
 def test_source_in_a_project_the_user_is_not_on_is_404(client, env):
-    other = shot_version(project_code="other", root_dir=str(env.root) + "-other")
+    other = shot_version(project_code="other", root_dir="other")
     hidden = File.objects.create(
         name="s.ma", path="a/s.ma", project=other.task.project, task=other.task,
         role="resource", hash="h", type=a_scene(env).type, upload_status="uploaded",

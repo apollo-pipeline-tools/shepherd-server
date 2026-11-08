@@ -29,7 +29,7 @@ def _sha(content):
 def env(settings, tmp_path, django_capture_on_commit_callbacks):
     settings.FILE_STAGING_ROOT = str(tmp_path / "staging")
     settings.FILE_COPY_MODE = "inline"
-    v1 = shot_version(root_dir=str(tmp_path / "prj"))
+    v1 = shot_version(root_dir="prj")
     for name, ext in (("abc", "abc"), ("fbx", "fbx"), ("png", "png")):
         FileType.objects.get_or_create(name=name, defaults={"extensions": [ext], "package": False})
     user = UserFactory()

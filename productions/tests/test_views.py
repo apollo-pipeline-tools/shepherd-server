@@ -25,7 +25,7 @@ def test_project_create_requires_admin(api_client):
             "code": "NEW1",
             "production_type": "film",
             "status": "planning",
-            "root_dir": "/projects/new",
+            "root_dir": "new",
         },
     )
     assert response.status_code == status.HTTP_403_FORBIDDEN

@@ -36,7 +36,9 @@ from tasks.serializers import (
     VersionSerializer,
 )
 from tasks.services import (
+    CLIENT_PLATFORMS,
     COMMIT_ROLES,
+    client_absolute_path,
     assign_task,
     finalize_publish,
     generate_path,
@@ -204,6 +206,12 @@ class TaskViewSet(viewsets.ModelViewSet):
             commit = get_object_or_404(
                 Commit, pk=request.data.get("commit_id"), task=task
             )
+        platform = request.data.get("platform")
+        if platform and platform not in CLIENT_PLATFORMS:
+            return Response(
+                {"detail": f"platform must be one of: {', '.join(CLIENT_PLATFORMS)}."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         result = generate_path(
             version=version,
             task=task,
@@ -213,6 +221,10 @@ class TaskViewSet(viewsets.ModelViewSet):
             export_name=request.data.get("export_name"),
             suffix=request.data.get("suffix"),
         )
+        if platform:
+            result["absolute_path"] = client_absolute_path(
+                task.project, result["path"], platform
+            )
         return Response(result)
 
     @action(detail=True, methods=["post"])

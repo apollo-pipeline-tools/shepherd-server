@@ -547,3 +547,48 @@ def test_prioritylevel_create_requires_admin(api_client):
         },
     )
     assert response.status_code == status.HTTP_403_FORBIDDEN
+
+
+@pytest.mark.django_db
+def test_generate_path_without_platform_has_no_absolute_path(api_client, gen_setup):
+    task, version = gen_setup
+    response = _gen(api_client, task, version, role="publish", file_type="ma")
+    assert "absolute_path" not in response.json()
+
+
+@pytest.mark.django_db
+def test_generate_path_windows_absolute_path_uses_the_drive_and_backslashes(api_client, gen_setup):
+    task, version = gen_setup
+    response = _gen(api_client, task, version, role="publish", file_type="ma", platform="windows")
+    assert response.status_code == status.HTTP_200_OK
+    body = response.json()
+    assert body["absolute_path"] == "P:\\" + "prj\\" + body["path"].replace("/", "\\")
+    assert body["absolute_path"].startswith("P:\\prj\\film\\sh010")
+    assert "/" not in body["absolute_path"]
+    assert "\\" not in body["path"]  # the relative path itself is unchanged
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("platform,root", [("linux", "/mnt/prod"), ("darwin", "/Volumes/prod")])
+def test_generate_path_posix_absolute_path(api_client, gen_setup, platform, root):
+    task, version = gen_setup
+    body = _gen(api_client, task, version, role="publish", file_type="ma", platform=platform).json()
+    assert body["absolute_path"] == f"{root}/prj/{body['path']}"
+
+
+@pytest.mark.django_db
+def test_generate_path_unknown_platform_is_400(api_client, gen_setup):
+    task, version = gen_setup
+    response = _gen(api_client, task, version, role="publish", file_type="ma", platform="amiga")
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+
+
+@pytest.mark.django_db
+def test_generate_path_absolute_path_follows_the_settings(api_client, gen_setup, settings):
+    settings.CLIENT_STORAGE_ROOTS = {"windows": "Z:\\studio\\", "linux": "/"}
+    task, version = gen_setup
+    win = _gen(api_client, task, version, role="publish", file_type="ma", platform="windows").json()
+    assert win["absolute_path"].startswith("Z:\\studio\\prj\\")
+    lin = _gen(api_client, task, version, role="publish", file_type="ma", platform="linux").json()
+    assert lin["absolute_path"].startswith("/prj/film/")
+    assert _gen(api_client, task, version, role="publish", file_type="ma", platform="darwin").status_code == 400

@@ -10,6 +10,7 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/6.1/ref/settings/
 """
 
+import json
 from pathlib import Path
 from decouple import config
 import os
@@ -19,6 +20,16 @@ from datetime import timedelta
 BASE_DIR = Path(__file__).resolve().parent.parent
 NAMING_RULES_PATH = config(
     "NAMING_RULES_PATH", default=str(BASE_DIR / "preferences" / "naming_rules.json")
+)
+
+# Where project folders live on the server; Project.root_dir is relative to this.
+SERVER_STORAGE_ROOT = config("SERVER_STORAGE_ROOT", default="/data/projects")
+# The same storage as the client machines mount it, per platform (used to build
+# absolute paths for DCC plugins; the server never touches these).
+CLIENT_STORAGE_ROOTS = config(
+    "CLIENT_STORAGE_ROOTS",
+    cast=json.loads,
+    default='{"windows": "P:\\\\", "linux": "/mnt/prod", "darwin": "/Volumes/prod"}',
 )
 
 # Uploads land in FILE_STAGING_ROOT, then are copied into each project's root_dir.

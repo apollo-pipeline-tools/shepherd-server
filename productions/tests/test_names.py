@@ -27,7 +27,7 @@ def _project_payload(code):
         "code": code,
         "production_type": "film",
         "status": "active",
-        "root_dir": "/projects/x",
+        "root_dir": "x",
     }
 
 

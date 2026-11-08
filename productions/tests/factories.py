@@ -12,7 +12,7 @@ class ProjectFactory(DjangoModelFactory):
     code = factory.Sequence(lambda n: f"project-{n}")
     production_type = "film"
     status = "open"
-    root_dir = "/projects/test"
+    root_dir = "test"
 
 
 class AssetTypeFactory(DjangoModelFactory):

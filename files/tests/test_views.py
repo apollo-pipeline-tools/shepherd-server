@@ -73,7 +73,7 @@ def test_upload_missing_version_returns_404(api_client):
 def upload_env(api_client, settings, tmp_path):
     settings.FILE_STAGING_ROOT = str(tmp_path / "staging")
     settings.FILE_COPY_MODE = "inline"
-    version = shot_version(root_dir=str(tmp_path / "prj"))
+    version = shot_version(root_dir="prj")
     user = UserFactory()
     version.task.project.team.add(user)
     api_client.force_authenticate(user=user)

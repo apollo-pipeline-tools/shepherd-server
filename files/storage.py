@@ -26,14 +26,21 @@ def get_staging_path(storage_key):
 
 
 def get_production_path(file_obj):
-    """Absolute destination: the project's root_dir plus the file's relative path."""
+    """
+    Absolute destination on the server: SERVER_STORAGE_ROOT / project.root_dir /
+    file.path. The one place a disk path is built (copy, master, prune); the result
+    must stay inside the project folder, which must stay inside the storage root.
+    """
     project = file_obj.project
     if project is None:
         raise ProductionPathError(
             f"File {file_obj.id} has no project, so its destination is unknown"
         )
     try:
-        return safe_join(project.root_dir, file_obj.path)
+        if not project.root_dir:
+            raise ProductionPathError(f"Project {project.code} has no root_dir")
+        project_root = safe_join(settings.SERVER_STORAGE_ROOT, project.root_dir)
+        return safe_join(project_root, file_obj.path)
     except NamingError as exc:
         raise ProductionPathError(str(exc)) from exc
 

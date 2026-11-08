@@ -28,8 +28,8 @@ def env(settings, tmp_path):
     """Staging and project root under tmp_path; copy runs inline."""
     settings.FILE_STAGING_ROOT = str(tmp_path / "staging")
     settings.FILE_COPY_MODE = "inline"
-    root = tmp_path / "projects" / "prj"
-    return shot_version(root_dir=str(root)), root
+    root = tmp_path / "prj"  # SERVER_STORAGE_ROOT is tmp_path (see the root conftest)
+    return shot_version(root_dir="prj"), root
 
 
 def _upload(version, content=b"maya bytes", name="scene.ma", role="publish", **kw):

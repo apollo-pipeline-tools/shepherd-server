@@ -29,7 +29,7 @@ def env(settings, tmp_path, django_capture_on_commit_callbacks):
     """One task on a shot, version 1 reserved, inline copy into tmp_path/prj."""
     settings.FILE_STAGING_ROOT = str(tmp_path / "staging")
     settings.FILE_COPY_MODE = "inline"
-    v1 = shot_version(root_dir=str(tmp_path / "prj"))
+    v1 = shot_version(root_dir="prj")
     return SimpleNamespace(
         task=v1.task,
         v1=v1,

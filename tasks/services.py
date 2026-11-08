@@ -4,6 +4,7 @@ import uuid
 from time import sleep
 from typing import List
 
+from django.conf import settings
 from django.db import transaction, IntegrityError
 from django.core.exceptions import ValidationError
 
@@ -418,6 +419,24 @@ def _resolve(task, *, role, ext, version_number=None, export_name="", suffix="")
         "directory": resolved.directory,
         "path": resolved.path,
     }
+
+
+CLIENT_PLATFORMS = ("windows", "linux", "darwin")
+
+
+def client_absolute_path(project, path, platform):
+    """
+    The file as a client machine on `platform` sees it: that platform's storage root,
+    then the project's root_dir, then the relative path. Windows gets backslashes.
+    Display only: the server never reads this path.
+    """
+    roots = settings.CLIENT_STORAGE_ROOTS
+    if platform not in CLIENT_PLATFORMS or platform not in roots:
+        raise ValidationError(
+            f"platform must be one of: {', '.join(p for p in CLIENT_PLATFORMS if p in roots)}."
+        )
+    parts = [roots[platform].rstrip("/\\"), *project.root_dir.split("/"), *path.split("/")]
+    return ("\\" if platform == "windows" else "/").join(parts)
 
 
 def generate_path(version, role, ext, export_name="", suffix="", *, task=None, commit=None):

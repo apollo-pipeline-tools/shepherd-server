@@ -31,7 +31,7 @@ def env(settings, tmp_path, django_capture_on_commit_callbacks):
     settings.FILE_STAGING_ROOT = str(tmp_path / "staging")
     settings.FILE_COPY_MODE = "inline"
     settings.WIP_KEEP_LAST = None
-    v1 = shot_version(root_dir=str(tmp_path / "prj"))
+    v1 = shot_version(root_dir="prj")
     user = UserFactory()
     v1.task.project.team.add(user)
     return SimpleNamespace(
@@ -278,7 +278,7 @@ def test_prune_tolerates_a_file_already_missing_from_disk(env):
 @pytest.mark.django_db
 def test_prune_project_filter_leaves_other_projects_alone(env, tmp_path):
     cs, files = five_commits(env)
-    other = shot_version(root_dir=str(tmp_path / "other"), project_code="other")
+    other = shot_version(root_dir="other", project_code="other")
     other_files = [wip(env, c) for c in commits(env, 3, task=other.task)]
     run_prune("--keep", "1", "--project", "other")
     assert all(on_disk(env, f) for f in files)

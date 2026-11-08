@@ -90,3 +90,28 @@ class NameField(models.CharField):
             value = value.strip().lower()
             setattr(model_instance, self.attname, value)
         return value
+
+
+def validate_relative_dir(value, label="root_dir"):
+    """
+    A folder path relative to a storage root: '/'-separated segments that each follow
+    the NameField rules. No leading '/' or '\\', no drive letter, no '..', no empty
+    segments. Blank is allowed here (the model fills in a default).
+    """
+    if not value:
+        return
+    if value.startswith(("/", "\\")):
+        raise ValidationError(f"{label}: must be relative, not start with a slash.", code="absolute_path")
+    if re.match(r"^[A-Za-z]:", value):
+        raise ValidationError(f"{label}: must not start with a drive letter.", code="drive_letter")
+    for segment in value.split("/"):
+        if segment in (".", ".."):
+            raise ValidationError(f"{label}: '.' and '..' are not allowed.", code="dot_segment")
+        if not NAME_PATTERN.fullmatch(segment):
+            raise ValidationError(
+                f"{label}: each folder may use only letters, digits, '_' and '-' "
+                "(and must start with a letter or digit); separate folders with '/'.",
+                code="invalid_name",
+            )
+        if segment.lower() in WINDOWS_RESERVED:
+            raise ValidationError(f"{label}: '{segment}' is a reserved name on Windows.", code="reserved_name")

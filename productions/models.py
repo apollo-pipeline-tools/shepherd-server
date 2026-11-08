@@ -3,7 +3,7 @@ from django.core.exceptions import ValidationError
 from django.db import models, transaction
 from django.db.models import Max
 
-from core.fields import NameField
+from core.fields import NameField, validate_relative_dir
 from core.models import BaseModel
 from users.models import User
 
@@ -38,7 +38,11 @@ class Project(BaseModel):
     start_date = models.DateField(null=True, blank=True)
     end_date = models.DateField(null=True, blank=True)
 
-    root_dir = models.CharField(max_length=500)
+    # Folder of this project under settings.SERVER_STORAGE_ROOT (and the client
+    # storage roots); relative, e.g. "prj" or "film/prj". Blank defaults to the code.
+    root_dir = models.CharField(
+        max_length=500, blank=True, validators=[validate_relative_dir]
+    )
     # whether commit (WIP) files are stored on the server for this project
     store_wip = models.BooleanField(default=store_wip_default)
     render_dir = models.CharField(max_length=500, blank=True)
@@ -65,6 +69,11 @@ class Project(BaseModel):
 
     metadata = models.JSONField(default=dict, blank=True)
     avatar = models.CharField(max_length=500, blank=True)
+
+    def save(self, *args, **kwargs):
+        # root_dir is lowercase like the code; blank means a folder named after the project
+        self.root_dir = (self.root_dir or "").strip().lower() or (self.code or "").strip().lower()
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return f"{self.name} {self.code}"

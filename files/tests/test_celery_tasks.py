@@ -11,7 +11,7 @@ from productions.tests.factories import ProjectFactory
 
 def _staged(tmp_path, monkeypatch, content=b"scene bytes", hash_=None, rel="a/b/scene.ma"):
     """A pending file whose staged bytes exist and whose project root is tmp_path/prod."""
-    project = ProjectFactory(root_dir=str(tmp_path / "prod"))
+    project = ProjectFactory(root_dir="prod")
     file_obj = FileFactory(
         project=project,
         path=rel,
