@@ -53,6 +53,11 @@ class User(AbstractBaseUser, PermissionsMixin, BaseModel):
     last_seen = models.DateTimeField(null=True, blank=True)
     email_verified = models.BooleanField(default=False)
 
+    # Where the user works from: "studio" machines can reach the production share
+    # directly; "remote" ones transfer over HTTP. Admin-only to change.
+    SITES = [("studio", "Studio"), ("remote", "Remote")]
+    site = models.CharField(max_length=10, choices=SITES, default="studio")
+
     # will be wired up later when we build the FilterPreset model. TODO
     # filter_presets = models.ManyToManyField('FilterPreset', blank=True)
 

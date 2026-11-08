@@ -132,8 +132,38 @@ def _active_publish_files(version):
     return version.files.filter(role="publish", deleted_at__isnull=True)
 
 
-class InvalidCommitError(ValidationError):
+class CodedValidationError(ValidationError):
+    """A ValidationError that carries a machine-readable `code` (views put it in the
+    response body next to the plain message)."""
+
+    code_name = "invalid"
+
+    def __init__(self, message):
+        super().__init__(message, code=self.code_name)
+
+
+class InvalidCommitError(CodedValidationError):
     """The commit given to finalize_publish doesn't exist or belongs to another task."""
+
+    code_name = "invalid_commit"
+
+
+class UnknownFilesError(CodedValidationError):
+    """finalize_publish was given file ids that don't exist."""
+
+    code_name = "unknown_files"
+
+
+class FilesNotReadyError(CodedValidationError):
+    """The files are not all uploaded and copied, or there is not exactly one publish file."""
+
+    code_name = "files_not_ready"
+
+
+class CommitLinkedError(CodedValidationError):
+    """The commit already belongs to another version."""
+
+    code_name = "commit_linked"
 
 
 def _resolve_commit(version, commit_id):
@@ -185,7 +215,7 @@ def _link_commit(version, commit):
     with transaction.atomic():
         commit = Commit.objects.select_for_update().get(pk=commit.pk)
         if commit.version_id not in (None, version.pk):
-            raise ValidationError("That commit is already linked to another version.")
+            raise CommitLinkedError("That commit is already linked to another version.")
         if commit.version_id is None:
             commit.version = version
             commit.save(update_fields=["version"])
@@ -210,7 +240,7 @@ def finalize_publish(version, file_ids, commit_id=None):
     files = File.objects.filter(id__in=file_ids)
 
     if files.count() != len(requested_ids):
-        raise ValidationError("One or more file_ids do not exist.")
+        raise UnknownFilesError("One or more file_ids do not exist.")
 
     publishes = wip = None
     if commit is not None:
@@ -245,20 +275,20 @@ def finalize_publish(version, file_ids, commit_id=None):
 
     not_ready = files.exclude(upload_status="uploaded", save_status="copy_successful")
     if not_ready.exists():
-        raise ValidationError(
+        raise FilesNotReadyError(
             f"All files must be fully uploaded before finalizing. Not ready: {[str(f.id) for f in not_ready]}"
         )
 
     publish_count = files.filter(role="publish", deleted_at__isnull=True).count()
     if publish_count != 1:
-        raise ValidationError(
+        raise FilesNotReadyError(
             f"A version needs exactly one publish file; got {publish_count}."
         )
     with transaction.atomic():
         # add, not set: previews/exports already linked to the version stay as they are
         version.files.add(*files)
         if _active_publish_files(version).count() != 1:
-            raise ValidationError(
+            raise FilesNotReadyError(
                 "A version needs exactly one publish file; it would have "
                 f"{_active_publish_files(version).count()}."
             )
@@ -275,6 +305,8 @@ def finalize_publish(version, file_ids, commit_id=None):
 
 class PublishNotReadyError(Exception):
     """A manual master change was refused: the version can't be the master yet."""
+
+    code = "version_not_ready"
 
 
 def point_master(version, *, manual=False):
@@ -424,19 +456,32 @@ def _resolve(task, *, role, ext, version_number=None, export_name="", suffix="")
 CLIENT_PLATFORMS = ("windows", "linux", "darwin")
 
 
+def client_root(platform):
+    """The platform's storage root as configured, minus any trailing separator."""
+    roots = settings.CLIENT_STORAGE_ROOTS
+    if platform not in CLIENT_PLATFORMS or platform not in roots:
+        raise ValidationError(
+            f"platform must be one of: {', '.join(p for p in CLIENT_PLATFORMS if p in roots)}."
+        )
+    return roots[platform].rstrip("/\\")
+
+
+def client_path(platform, *parts):
+    """The platform's storage root followed by `parts` ('/'-separated pieces),
+    written the way that platform does (backslashes on Windows)."""
+    pieces = [client_root(platform)]
+    for part in parts:
+        pieces.extend(part.split("/"))
+    return ("\\" if platform == "windows" else "/").join(pieces)
+
+
 def client_absolute_path(project, path, platform):
     """
     The file as a client machine on `platform` sees it: that platform's storage root,
     then the project's root_dir, then the relative path. Windows gets backslashes.
     Display only: the server never reads this path.
     """
-    roots = settings.CLIENT_STORAGE_ROOTS
-    if platform not in CLIENT_PLATFORMS or platform not in roots:
-        raise ValidationError(
-            f"platform must be one of: {', '.join(p for p in CLIENT_PLATFORMS if p in roots)}."
-        )
-    parts = [roots[platform].rstrip("/\\"), *project.root_dir.split("/"), *path.split("/")]
-    return ("\\" if platform == "windows" else "/").join(parts)
+    return client_path(platform, project.root_dir, path)
 
 
 def generate_path(version, role, ext, export_name="", suffix="", *, task=None, commit=None):
@@ -444,6 +489,7 @@ def generate_path(version, role, ext, export_name="", suffix="", *, task=None, c
     Thin wrapper over naming.resolve_path. All paths are relative to the project root_dir.
 
     Exports are version-free; they may belong to a version or a commit, never both.
+    Resources are version-free too, and take neither (just the task and a suffix).
     WIP files and previews belong to a commit, which stands in for the version
     (version_number = commit.number) and fixes the task; a preview never takes a
     version. Every other role needs the version. `task` is only needed when there is
@@ -461,8 +507,10 @@ def generate_path(version, role, ext, export_name="", suffix="", *, task=None, c
     if role == "export" and version is not None and commit is not None:
         raise ValidationError("An export takes a version or a commit, not both.")
     if version is None and task is None and commit is None:
-        raise ValidationError("A version (or, for exports, a task) is required.")
-    if version is None and role not in ("export", *COMMIT_ROLES):
+        raise ValidationError("A version (or, for exports and resources, a task) is required.")
+    if role == "resource" and (version is not None or commit is not None):
+        raise ValidationError("A resource belongs to the task, not to a version or a commit.")
+    if version is None and role not in ("export", "resource", *COMMIT_ROLES):
         raise ValidationError(f"A version is required for the '{role}' role.")
     task_ids = {
         x
@@ -493,7 +541,7 @@ def generate_path(version, role, ext, export_name="", suffix="", *, task=None, c
         ext=ext,
         version_number=(
             None
-            if role == "export"
+            if role in ("export", "resource")
             else commit.number
             if role in COMMIT_ROLES
             else version.version

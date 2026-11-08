@@ -216,7 +216,9 @@ def test_rollback_to_an_incomplete_version_is_409(env, supervisor_client):
     publish(env, env.v1, b"v1 bytes")
     v2 = new_version(env, 2)
     upload(env, v2, b"v2 bytes")  # uploaded, never finalized
-    assert _rollback(supervisor_client, env, v2).status_code == status.HTTP_409_CONFLICT
+    response = _rollback(supervisor_client, env, v2)
+    assert response.status_code == status.HTTP_409_CONFLICT
+    assert response.json()["code"] == "version_not_ready"
     assert master_bytes(env) == b"v1 bytes"
 
 
@@ -224,7 +226,10 @@ def test_rollback_to_an_incomplete_version_is_409(env, supervisor_client):
 def test_rollback_when_publish_copy_not_successful_is_409(env, supervisor_client):
     p1 = publish(env, env.v1, b"v1 bytes")
     File.objects.filter(pk=p1.pk).update(save_status="copy_failed")
-    assert _rollback(supervisor_client, env, env.v1).status_code == 409
+    response = _rollback(supervisor_client, env, env.v1)
+    assert response.status_code == 409
+    assert response.json()["code"] == "version_not_ready"
+    assert not response.json()["detail"].startswith("[")  # a plain message
 
 
 @pytest.mark.django_db
@@ -318,6 +323,7 @@ def test_publish_endpoint_with_no_publish_file_returns_409(api_client, env):
         {"version_id": str(env.v1.id), "file_ids": [str(preview.id)]},
     )
     assert response.status_code == status.HTTP_409_CONFLICT
+    assert response.json()["code"] == "files_not_ready"
 
 
 @pytest.mark.django_db

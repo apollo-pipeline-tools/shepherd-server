@@ -331,3 +331,41 @@ def test_set_password_missing_password_returns_400(api_client):
     api_client.force_authenticate(user=admin)
     response = api_client.post(reverse("user-set-password", args=[target.id]), {})
     assert response.status_code == status.HTTP_400_BAD_REQUEST
+
+
+@pytest.mark.django_db
+def test_site_defaults_to_studio_and_is_shown_to_the_user(api_client):
+    user = UserFactory()
+    api_client.force_authenticate(user=user)
+    assert api_client.get(reverse("user-me")).json()["site"] == "studio"
+
+
+@pytest.mark.django_db
+def test_site_is_hidden_from_colleagues_but_not_admins(api_client):
+    other = UserFactory(site="remote")
+    api_client.force_authenticate(user=UserFactory())
+    assert "site" not in api_client.get(reverse("user-detail", args=[other.id])).json()
+    api_client.force_authenticate(user=UserFactory(role=AdminRoleFactory()))
+    assert api_client.get(reverse("user-detail", args=[other.id])).json()["site"] == "remote"
+
+
+@pytest.mark.django_db
+def test_self_update_cannot_change_own_site(api_client):
+    user = UserFactory()
+    api_client.force_authenticate(user=user)
+    response = api_client.patch(reverse("user-detail", args=[user.id]), {"site": "remote"})
+    assert response.status_code == status.HTTP_200_OK  # ignored, like role
+    user.refresh_from_db()
+    assert user.site == "studio"
+
+
+@pytest.mark.django_db
+def test_admin_can_change_a_users_site(api_client):
+    user = UserFactory()
+    api_client.force_authenticate(user=UserFactory(role=AdminRoleFactory()))
+    response = api_client.patch(reverse("user-detail", args=[user.id]), {"site": "remote"})
+    assert response.status_code == status.HTTP_200_OK
+    user.refresh_from_db()
+    assert user.site == "remote"
+    bad = api_client.patch(reverse("user-detail", args=[user.id]), {"site": "moon"})
+    assert bad.status_code == status.HTTP_400_BAD_REQUEST

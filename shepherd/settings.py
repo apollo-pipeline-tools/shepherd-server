@@ -37,6 +37,9 @@ CLIENT_STORAGE_ROOTS = config(
 FILE_STAGING_ROOT = config("FILE_STAGING_ROOT", default="/data/staging")
 FILE_COPY_MODE = config("FILE_COPY_MODE", default="inline")
 # POST /files/register/: re-hash the client's temp file (size is always checked).
+# Where clients put temp files for /files/register/: "inplace" (next to the final
+# path) or "staging" (flat in SERVER_STORAGE_ROOT/_staging).
+TRANSFER_TMP_LOCATION = config("TRANSFER_TMP_LOCATION", default="inplace")
 REGISTER_VERIFY_HASH = config("REGISTER_VERIFY_HASH", default=True, cast=bool)
 
 # WIP (commit) files kept on the server. STORE_WIP_DEFAULT seeds Project.store_wip for

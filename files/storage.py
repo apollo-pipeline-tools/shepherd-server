@@ -1,10 +1,12 @@
 import hashlib
 import os
+import secrets
 import logging
 import shutil
 import uuid
 
 from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
 
 from naming import NamingError
 from naming.service import safe_join
@@ -14,6 +16,10 @@ logger = logging.getLogger(__name__)
 
 class CopyError(OSError):
     """A copy into the project folder failed; the message always names the destination."""
+
+
+class HashMismatchError(CopyError):
+    """A copy did not hash to what was expected."""
 
 
 class ProductionPathError(Exception):
@@ -43,6 +49,62 @@ def get_production_path(file_obj):
         return safe_join(project_root, file_obj.path)
     except NamingError as exc:
         raise ProductionPathError(str(exc)) from exc
+
+
+PROBE_NAME = ".shepherd_probe"
+STAGING_DIR_NAME = "_staging"  # (a project folder can't start with "_", so no clash)
+
+
+def ensure_probe():
+    """
+    The token in SERVER_STORAGE_ROOT/.shepherd_probe, created (once) if missing. A
+    client that can read the file at the share path knows it has the right share.
+    Written to a temp file and hard-linked into place, so a concurrent first call
+    never sees a half-written token and the first writer wins.
+    """
+    root = settings.SERVER_STORAGE_ROOT
+    probe = os.path.join(root, PROBE_NAME)
+    os.makedirs(root, exist_ok=True)
+    if not os.path.exists(probe):
+        tmp = os.path.join(root, f"{PROBE_NAME}.{uuid.uuid4().hex}.tmp")
+        with open(tmp, "w") as fh:
+            fh.write(secrets.token_hex(16))
+        try:
+            os.link(tmp, probe)
+        except FileExistsError:
+            pass  # another request created it first
+        except OSError:
+            # no hard links here (some network and container filesystems): move the
+            # temp file in instead, unless someone else got there first
+            if not os.path.exists(probe):
+                os.replace(tmp, probe)
+        finally:
+            _remove(tmp)
+    with open(probe) as fh:
+        return fh.read().strip()
+
+
+def transfer_tmp_location():
+    mode = settings.TRANSFER_TMP_LOCATION
+    if mode not in ("inplace", "staging"):
+        raise ImproperlyConfigured(
+            f"TRANSFER_TMP_LOCATION must be 'inplace' or 'staging', not {mode!r}"
+        )
+    return mode
+
+
+def ensure_staging_dir():
+    path = os.path.join(settings.SERVER_STORAGE_ROOT, STAGING_DIR_NAME)
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def get_transfer_tmp_dir(final_dir):
+    """Where a client's temp file for a file going into `final_dir` lives: next to
+    it (inplace) or flat in SERVER_STORAGE_ROOT/_staging."""
+    if transfer_tmp_location() == "staging":
+        return os.path.join(settings.SERVER_STORAGE_ROOT, STAGING_DIR_NAME)
+    return final_dir
 
 
 def get_copy_source(file_obj, dest_abs):
@@ -89,7 +151,7 @@ def copy_to_temp(src_abs, dest_abs, expected_hash):
         shutil.copy2(src_abs, tmp_abs)
         actual = sha256_of(tmp_abs)
         if actual != expected_hash:
-            raise CopyError(
+            raise HashMismatchError(
                 f"Hash mismatch copying to {dest_abs}: expected {expected_hash}, got {actual}"
             )
     except BaseException as exc:

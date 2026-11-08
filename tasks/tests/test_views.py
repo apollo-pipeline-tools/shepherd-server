@@ -177,7 +177,7 @@ def test_version_create_with_idempotency_key_returns_same_version_on_retry(api_c
 
 @pytest.mark.django_db
 def test_version_update_cannot_set_files_directly(api_client):
-    user = UserFactory()
+    user = UserFactory(role=SupervisorRoleFactory())
     version = VersionFactory(task=TaskFactory(cut_unit=CutUnitFactory()))
     other_file = FileFactory()
     api_client.force_authenticate(user=user)
@@ -341,6 +341,7 @@ def test_generate_path_action_returns_relative_name_directory_and_path(
         "name": expected.filename,
         "directory": expected.directory,
         "path": expected.path,
+        "method": "http",  # no platform: nothing to write to directly
     }
     assert not response.data["path"].startswith("/")
     assert response.data["path"] == f"{response.data['directory']}/{response.data['name']}"

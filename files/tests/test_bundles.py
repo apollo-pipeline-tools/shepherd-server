@@ -320,3 +320,47 @@ def test_failed_move_on_an_update_keeps_old_members_in_the_manifest(
         "a.ma": _sha(b"alpha 2"), "b.ma": _sha(b"bravo"), "c.mb": _sha(b"charlie"),
     }
     assert _read(env, "b.ma") == b"bravo" and "c.mb" in _listing(env)
+
+
+def _replace_member(env, name, content):
+    path = os.path.join(_folder(env), name)
+    if os.path.exists(path):
+        os.remove(path)
+    with open(path, "wb") as fh:
+        fh.write(content)
+
+
+@pytest.mark.django_db
+def test_identical_manifest_still_stats_every_member(api_client, env):
+    first, _ = _register(api_client, env, FIRST)
+    os.remove(os.path.join(_folder(env), "b.ma"))
+    response, _ = _register(api_client, env, FIRST, tmp_for=[])  # same manifest, no temp files
+    assert response.status_code == status.HTTP_409_CONFLICT
+    body = response.json()
+    assert (body["code"], body["reason"], body["member"]) == ("verification_failed", "missing", "b.ma")
+
+    _replace_member(env, "b.ma", b"bravo")  # back in place...
+    _replace_member(env, "c.mb", b"much longer than charlie")  # ...but this one has another size
+    response, _ = _register(api_client, env, FIRST, tmp_for=[])
+    assert response.status_code == status.HTTP_409_CONFLICT
+    body = response.json()
+    assert (body["reason"], body["member"]) == ("size", "c.mb")
+    assert _read(env, "c.mb") == b"much longer than charlie"  # nothing was changed
+
+
+@pytest.mark.django_db
+def test_identical_manifest_with_a_temp_file_repairs_the_member(api_client, env):
+    first, _ = _register(api_client, env, FIRST)
+    os.remove(os.path.join(_folder(env), "b.ma"))
+    response, tmps = _register(api_client, env, FIRST, tmp_for=["b.ma"])
+    assert response.status_code == status.HTTP_200_OK
+    assert response.data["id"] == first.data["id"]
+    assert _read(env, "b.ma") == b"bravo" and _listing(env) == ["a.ma", "b.ma", "c.mb"]
+
+
+@pytest.mark.django_db
+def test_identical_manifest_all_in_place_is_still_a_no_op(api_client, env):
+    first, _ = _register(api_client, env, FIRST)
+    response, _ = _register(api_client, env, FIRST, tmp_for=[])
+    assert response.status_code == status.HTTP_200_OK
+    assert response.data["id"] == first.data["id"]

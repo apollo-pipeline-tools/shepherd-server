@@ -36,7 +36,7 @@ def a_scene(env, content=b"the scene that was open", suffix="open"):
 
     with env.capture(execute=True):
         return upload_file(
-            uploaded_file=SimpleUploadedFile("scene.ma", content), version=env.v1,
+            uploaded_file=SimpleUploadedFile("scene.ma", content), task=env.task,
             role="resource", file_type_name="ma", declared_hash=_sha(content),
             user=env.user, suffix=suffix,
         )[0]
@@ -139,7 +139,7 @@ def test_reexport_updates_the_source_only_when_one_is_given_and_refuses_cycles(c
     assert exp.source == s2
 
     # something made from the export cannot become the export's own origin
-    child = post(client, env, b"child", role="resource", version_id=str(env.v1.id),
+    child = post(client, env, b"child", role="resource", task_id=str(env.task.id),
                  suffix="child", source_file_id=str(exp.id))
     assert child.status_code == 201
     cycle = post(client, env, b"cam v4", source_file_id=child.json()["id"], **fields)

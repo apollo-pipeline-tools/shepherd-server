@@ -9,6 +9,7 @@ import os
 import posixpath
 import re
 import stat
+import uuid
 
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
@@ -25,7 +26,13 @@ from files.services import (
     plan_upload,
     verify_tmp_file,
 )
-from files.storage import get_production_path
+from files.storage import (
+    HashMismatchError,
+    copy_to_temp,
+    get_production_path,
+    get_staging_path,
+    get_transfer_tmp_dir,
+)
 from tasks.models import Task
 
 logger = logging.getLogger(__name__)
@@ -112,6 +119,24 @@ def parse_tmp_names(tmp_names, members):
     return result
 
 
+def parse_staging_keys(staging_keys, members):
+    """{member: staging_key}: keys are manifest members, values uuids of blobs
+    uploaded to POST /files/staging/."""
+    if not isinstance(staging_keys, dict):
+        raise _bad("staging_keys", "Must be an object of {member_name: staging_key}.")
+    names = {m["name"] for m in members}
+    result = {}
+    for member, key in staging_keys.items():
+        name = member.strip().lower() if isinstance(member, str) else member
+        if name not in names or name in result:
+            raise _bad("staging_keys", f"'{member}' is not a member of the manifest.")
+        try:
+            result[name] = str(uuid.UUID(str(key)))
+        except ValueError:
+            raise _bad("staging_keys", f"'{key}' is not a staging key.") from None
+    return result
+
+
 def _on_disk(path, size):
     """True if `path` is a regular file of `size` bytes."""
     try:
@@ -124,7 +149,6 @@ def _on_disk(path, size):
 def register_bundle(
     *,
     manifest,
-    tmp_names,
     role,
     file_type_name,
     user,
@@ -133,13 +157,22 @@ def register_bundle(
     commit=None,
     source=None,
     export_name=None,
+    tmp_names=None,
+    staging_keys=None,
 ):
     """
-    Register a folder of files as one export. The client wrote each new or changed
-    member as "<member>.<hex>.tmp" inside the bundle folder (pub/export/<export_name>)
-    and sends the full manifest of what the folder should hold.
+    Register a folder of files as one export. The client sends the full manifest of
+    what the folder should hold, and each new or changed member either as a temp file
+    it wrote itself, "<member>.<hex>.tmp" (`tmp_names`, direct transfer), or as a blob
+    it uploaded to POST /files/staging/ (`staging_keys`, for remote users). Exactly
+    one of the two is given. Blobs are copied to a unique temp file in the bundle
+    folder (hash-checked) before the lock is taken, then applied like any temp file,
+    and are deleted once the apply succeeded (kept after a failure, so a retry
+    needn't upload again; prune_staging clears them in the end).
 
-    Returns (file, outcome): "created", "updated" or "unchanged". There is one active
+    Returns (file, outcome): "created", "updated" or "unchanged" (the manifest
+    is the current one and every member is on disk with its size; otherwise any
+    member that is missing or the wrong size needs a temp file). There is one active
     export per (task, export_name) across kinds, so a bundle and a single-file export
     by one name conflict either way (PathConflictError).
 
@@ -157,8 +190,15 @@ def register_bundle(
     """
     if role != "export":
         raise _bad("kind", "Only exports can be bundles.")
+    if (tmp_names is None) == (staging_keys is None):
+        raise _bad("tmp_names", "Give exactly one of tmp_names and staging_keys.")
     members = parse_manifest(manifest)
-    tmp_by_member = parse_tmp_names(tmp_names, members)
+    tmp_by_member = parse_tmp_names(tmp_names, members) if staging_keys is None else {}
+    blobs = (
+        {m: get_staging_path(k) for m, k in parse_staging_keys(staging_keys, members).items()}
+        if staging_keys is not None
+        else {}
+    )
 
     file_type = FileType.objects.filter(name=file_type_name, deleted_at__isnull=True).first()
     if not file_type:
@@ -179,7 +219,8 @@ def register_bundle(
     )
     folder = plan.path_info["directory"]
     dest_dir = get_production_path(File(project=plan.project, path=folder))
-    tmp_paths = {m: os.path.join(dest_dir, t) for m, t in tmp_by_member.items()}
+    tmp_dir = get_transfer_tmp_dir(dest_dir)
+    tmp_paths = {m: os.path.join(tmp_dir, t) for m, t in tmp_by_member.items()}
 
     try:
         for member in members:
@@ -190,16 +231,19 @@ def register_bundle(
                     f"Member '{member['name']}': unsupported extension '{ext}' "
                     f"for file type '{file_type.name}'.",
                 )
-        return _register(
+        result = _register(
             plan, members, tmp_paths, dest_dir=dest_dir, folder=folder,
-            file_type=file_type, user=user,
+            file_type=file_type, user=user, blobs=blobs,
         )
+        for blob in blobs.values():
+            _discard(blob)  # applied (or already in place): the blobs are spent
+        return result
     finally:
         for path in tmp_paths.values():
             _discard(path)  # gone already when it was moved into place
 
 
-def _register(plan, members, tmp_paths, *, dest_dir, folder, file_type, user):
+def _register(plan, members, tmp_paths, *, dest_dir, folder, file_type, user, blobs):
     project, task = plan.project, plan.task
     new_hash = bundle_hash(members)
     verified = set()
@@ -228,16 +272,67 @@ def _register(plan, members, tmp_paths, *, dest_dir, folder, file_type, user):
             if old.get(m["name"]) == m and _on_disk(os.path.join(dest_dir, m["name"]), m["size"])
         }
 
+    def all_in_place(current):
+        """Same manifest as the current one AND every member really on disk."""
+        return (
+            current is not None
+            and current.hash == new_hash
+            and len(unchanged_members(current)) == len(members)
+        )
+
+    def missing_reason(current, member):
+        """Why a member with no temp file can't be taken as it is: its file is not
+        there ("missing"), or the manifest says it should be but it has another size."""
+        old = {m["name"]: m for m in (current.manifest if current else [])}
+        path = os.path.join(dest_dir, member["name"])
+        if old.get(member["name"]) == member and os.path.lexists(path):
+            return "size"
+        return "missing"
+
+    def copy_blob(member):
+        """Copy a member's staged blob to a unique temp file in the bundle folder
+        (it may sit on another filesystem), checking size first and the hash as it
+        is copied. The temp file is then as good as a verified client-written one."""
+        name = member["name"]
+        blob = blobs[name]
+        try:
+            info = os.lstat(blob)
+        except OSError:
+            info = None
+        if info is None or not stat.S_ISREG(info.st_mode):
+            raise VerificationFailedError(
+                "missing", f"No staged blob for member '{name}'.", name
+            )
+        if info.st_size != member["size"]:
+            raise VerificationFailedError(
+                "size", f"Staged blob for '{name}' is {info.st_size} bytes, declared {member['size']}.", name
+            )
+        try:
+            tmp_paths[name] = copy_to_temp(blob, os.path.join(dest_dir, name), member["hash"])
+        except HashMismatchError:
+            raise VerificationFailedError(
+                "hash", f"Staged blob for '{name}' does not have the declared hash.", name
+            ) from None
+        verified.add(name)
+
     def verify_needed(current):
         """Verify the temp file of every member that is not already in place."""
         skip = unchanged_members(current)
         for m in members:
             if m["name"] in skip or m["name"] in verified:
                 continue
+            if m["name"] in blobs and m["name"] not in tmp_paths:
+                copy_blob(m)
+                continue
             tmp = tmp_paths.get(m["name"])
             if tmp is None:
+                reason = missing_reason(current, m)
                 raise VerificationFailedError(
-                    "missing", f"No temp file given for member '{m['name']}'.", m["name"]
+                    reason,
+                    f"Member '{m['name']}' is "
+                    + ("not the declared size on disk" if reason == "size" else "not on disk")
+                    + " and no temp file was given for it.",
+                    m["name"],
                 )
             verify_tmp_file(tmp, m["size"], m["hash"], member=m["name"])
             verified.add(m["name"])
@@ -246,7 +341,7 @@ def _register(plan, members, tmp_paths, *, dest_dir, folder, file_type, user):
     # an unlocked first pass: hash the temp files before taking the lock, so a big
     # bundle does not hold up the task's other exports
     current_now = current_bundle()
-    if not (current_now is not None and current_now.hash == new_hash):
+    if not all_in_place(current_now):
         verify_needed(current_now)
 
     failure = None
@@ -254,7 +349,7 @@ def _register(plan, members, tmp_paths, *, dest_dir, folder, file_type, user):
         with transaction.atomic():
             Task.objects.select_for_update().get(pk=task.pk)
             current = current_bundle()
-            if current is not None and current.hash == new_hash:
+            if all_in_place(current):
                 _link_export(current, plan.record)
                 return current, "unchanged"
             skip = verify_needed(current)  # re-checked: current may have moved on

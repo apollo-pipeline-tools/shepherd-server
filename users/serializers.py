@@ -24,8 +24,17 @@ class UserSerializer(serializers.ModelSerializer):
             "avatar",
             "is_active",
             "last_seen",
+            "site",
         ]
-        read_only_fields = ["id", "is_active", "last_seen"]
+        read_only_fields = ["id", "is_active", "last_seen", "site"]
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        # site is for the user themselves (and admins), not for colleagues
+        user = getattr(self.context.get("request"), "user", None)
+        if user is not None and instance.pk != user.pk and not getattr(user, "is_admin", False):
+            data.pop("site", None)
+        return data
 
 
 class UserSelfUpdateSerializer(UserSerializer):
@@ -62,6 +71,7 @@ class UserAdminUpdateSerializer(UserSerializer):
                 "role",
                 "departments",
                 "is_active",
+                "site",
                 "first_name",
                 "last_name",
                 "avatar",

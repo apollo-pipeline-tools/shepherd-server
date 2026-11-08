@@ -5,6 +5,7 @@ import os
 import posixpath
 import re
 import stat
+import time
 import uuid
 
 from django.conf import settings
@@ -17,6 +18,7 @@ from files.storage import (
     ProductionPathError,
     get_production_path,
     get_staging_path,
+    get_transfer_tmp_dir,
     perform_copy,
     record_copy_status,
     sha256_of,
@@ -141,6 +143,30 @@ def _stage(uploaded_file, declared_hash):
     return storage_key, staging_path, actual_hash
 
 
+def stage_blob(uploaded_file, declared_hash):
+    """
+    Write an upload to FILE_STAGING_ROOT under a fresh key, hashing as it writes, for
+    a later register (no database row). Returns (staging_key, size, hash). A hash
+    other than the declared one deletes the blob and raises
+    VerificationFailedError("hash").
+    """
+    if not declared_hash:
+        raise ValidationError({"hash": ["This field is required."]})
+    key = uuid.uuid4()
+    path = get_staging_path(key)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    try:
+        actual = _write_and_hash(uploaded_file, path)
+        if actual != declared_hash:
+            raise VerificationFailedError(
+                "hash", f"Uploaded bytes hash to {actual}, declared {declared_hash}."
+            )
+        return key, os.path.getsize(path), actual
+    except BaseException:
+        _discard(path)
+        raise
+
+
 def _discard(path):
     try:
         os.remove(path)
@@ -170,11 +196,13 @@ class UploadPlan:
     @property
     def record(self):
         """What the file is linked to: a commit for wip/preview, the version otherwise
-        (an export: whichever it was given, or neither)."""
+        (an export: whichever it was given, or neither; a resource: nothing)."""
         if self.role in COMMIT_ROLES:
             return self.commit
         if self.role == "export":
             return self.version if self.version is not None else self.commit
+        if self.role == "resource":
+            return None  # belongs to the task alone
         return self.version
 
 
@@ -345,7 +373,8 @@ def _store(plan, *, declared_hash, user, intake):
                     source=plan.source,
                     uploaded_by=user,
                 )
-                link_file(plan.record, file_obj)
+                if plan.record is not None:
+                    link_file(plan.record, file_obj)
                 if role == "preview" and locked_commit.version_id is not None:
                     # the commit is already published: its preview goes on the version too
                     link_file(locked_commit.version, file_obj)
@@ -596,6 +625,7 @@ class _RegisterIntake:
         _discard(self.tmp_path)
 
     def place(self, plan):
+        os.makedirs(os.path.dirname(self.dest_path), exist_ok=True)  # staging: may be new
         os.replace(self.tmp_path, self.dest_path)
 
     def finish(self, plan, file_obj):
@@ -619,7 +649,8 @@ def register_file(
 ):
     """
     Register a file the client wrote straight into the project folder, as a temp
-    file named "<final filename>.<hex>.tmp" next to where the file belongs. Same
+    file named "<final filename>.<hex>.tmp" next to where the file belongs (or in
+    SERVER_STORAGE_ROOT/_staging when TRANSFER_TMP_LOCATION is "staging"). Same
     rules, dedup, locks and outcomes as upload_file; only the bytes differ: the temp
     file is verified (size, and sha256 unless REGISTER_VERIFY_HASH is off), then
     os.replace'd onto the final path as the last step inside the locks, the row is
@@ -660,7 +691,7 @@ def register_file(
             {"tmp_name": [f"Must start with the final file name '{posixpath.basename(plan.path)}'."]}
         )
     dest_path = get_production_path(File(project=plan.project, path=plan.path))
-    tmp_path = os.path.join(os.path.dirname(dest_path), tmp_name)
+    tmp_path = os.path.join(get_transfer_tmp_dir(os.path.dirname(dest_path)), tmp_name)
 
     intake = _RegisterIntake(tmp_path, dest_path, size, declared_hash)
     try:
@@ -731,4 +762,108 @@ def prune_wip_files(keep, *, project=None, dry_run=False):
                 continue
             file_obj.soft_delete()
             result.files.append(file_obj)
+    return result
+
+
+_TMP_LEFTOVER = re.compile(r"\.[0-9a-f]{32}\.tmp$")
+
+
+@dataclasses.dataclass
+class PruneStagingResult:
+    # (path, size) per category: what was deleted (on a dry run, would be)
+    blobs: list = dataclasses.field(default_factory=list)  # FILE_STAGING_ROOT
+    staged: list = dataclasses.field(default_factory=list)  # SERVER_STORAGE_ROOT/_staging
+    tmps: list = dataclasses.field(default_factory=list)  # *.<hex>.tmp under project roots
+    errors: list = dataclasses.field(default_factory=list)  # (path, reason)
+
+    @staticmethod
+    def total(items):
+        return sum(size for _, size in items)
+
+
+def _old_regular_files(top, cutoff, *, recurse, match=lambda name: True, skip_dirs=()):
+    """(path, size) of regular files under `top` last modified before `cutoff` whose
+    name passes `match`. Symlinks are never followed or returned."""
+    found = []
+    if not os.path.isdir(top):
+        return found
+    for dirpath, dirnames, filenames in os.walk(top, followlinks=False):
+        if not recurse:
+            dirnames[:] = []
+        dirnames[:] = [d for d in dirnames if os.path.join(dirpath, d) not in skip_dirs]
+        for name in filenames:
+            if not match(name):
+                continue
+            path = os.path.join(dirpath, name)
+            try:
+                info = os.lstat(path)
+            except OSError:
+                continue
+            if stat.S_ISREG(info.st_mode) and info.st_mtime < cutoff:
+                found.append((path, info.st_size))
+    return found
+
+
+def prune_staging(hours=24, *, dry_run=False):
+    """
+    Delete leftovers of transfers that never finished, older than `hours`:
+      a) blobs in FILE_STAGING_ROOT (uuid-named), except the storage_key of an active
+         File row still save_status "pending" (its copy has yet to run);
+      b) everything in SERVER_STORAGE_ROOT/_staging;
+      c) "*.<32 hex>.tmp" files under the project roots.
+    Nothing else is touched.
+    """
+    from files.storage import STAGING_DIR_NAME
+    from productions.models import Project
+
+    cutoff = time.time() - hours * 3600
+    result = PruneStagingResult()
+
+    pending = {
+        str(key)
+        for key in File.objects.filter(
+            save_status="pending", deleted_at__isnull=True
+        ).values_list("storage_key", flat=True)
+    }
+
+    def is_blob(name):
+        try:
+            return str(uuid.UUID(name)) == name and name not in pending
+        except ValueError:
+            return False
+
+    result.blobs = _old_regular_files(
+        settings.FILE_STAGING_ROOT, cutoff, recurse=True, match=is_blob
+    )
+    root = settings.SERVER_STORAGE_ROOT
+    staging_dir = os.path.join(root, STAGING_DIR_NAME)
+    result.staged = _old_regular_files(staging_dir, cutoff, recurse=False)
+
+    seen = set()
+    for root_dir in Project.objects.exclude(root_dir="").values_list("root_dir", flat=True):
+        try:
+            top = get_production_path(File(project=Project(root_dir=root_dir), path="x"))
+        except ProductionPathError:
+            continue
+        top = os.path.dirname(top)  # the project folder
+        if top in seen:
+            continue
+        seen.add(top)
+        for entry in _old_regular_files(
+            top, cutoff, recurse=True, match=lambda n: _TMP_LEFTOVER.search(n) is not None,
+            skip_dirs=(staging_dir,),
+        ):
+            if entry[0] not in {p for p, _ in result.tmps}:  # nested project roots overlap
+                result.tmps.append(entry)
+
+    if not dry_run:
+        for category in (result.blobs, result.staged, result.tmps):
+            for path, size in list(category):
+                try:
+                    os.remove(path)
+                except FileNotFoundError:
+                    pass
+                except OSError as exc:
+                    result.errors.append((path, str(exc)))
+                    category.remove((path, size))
     return result

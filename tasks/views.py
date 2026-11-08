@@ -15,6 +15,7 @@ from core.permissions import (
 )
 from core.services import scope_queryset
 from files.serializers import FileSerializer
+from files.storage import STAGING_DIR_NAME, ensure_staging_dir, transfer_tmp_location
 from tasks.models import (
     CheckList,
     Comment,
@@ -39,12 +40,14 @@ from tasks.services import (
     CLIENT_PLATFORMS,
     COMMIT_ROLES,
     client_absolute_path,
+    client_path,
     assign_task,
     finalize_publish,
     generate_path,
     CommitHasFilesError,
     SourceMismatchError,
     InvalidCommitError,
+    UnknownFilesError,
     delete_commit,
     PublishNotReadyError,
     point_master,
@@ -192,8 +195,8 @@ class TaskViewSet(viewsets.ModelViewSet):
         task = self.get_object()
         role = request.data.get("role")
         version = commit = None
-        if request.data.get("version_id") or role not in ("export", *COMMIT_ROLES):
-            # exports, wip files and previews don't need a version; every other role does
+        if request.data.get("version_id") or role not in ("export", "resource", *COMMIT_ROLES):
+            # exports, resources, wip files and previews don't need a version; every other role does
             version = get_object_or_404(
                 Version, pk=request.data.get("version_id"), task=task
             )
@@ -225,6 +228,17 @@ class TaskViewSet(viewsets.ModelViewSet):
             result["absolute_path"] = client_absolute_path(
                 task.project, result["path"], platform
             )
+            if transfer_tmp_location() == "staging":
+                # where the client writes temp files for register
+                ensure_staging_dir()
+                result["tmp_dir"] = client_path(platform, STAGING_DIR_NAME)
+        # direct = write to the share and register; http = upload the bytes
+        share_ok = str(request.data.get("share_ok", "")).lower() in ("true", "1", "yes")
+        result["method"] = (
+            "direct"
+            if getattr(request.user, "site", "studio") == "studio" and share_ok and platform
+            else "http"
+        )
         return Response(result)
 
     @action(detail=True, methods=["post"])
@@ -240,15 +254,22 @@ class TaskViewSet(viewsets.ModelViewSet):
                 request.data.get("file_ids", []),
                 commit_id=request.data.get("commit_id"),
             )
-        except InvalidCommitError as e:
-            return Response({"detail": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+        except (InvalidCommitError, UnknownFilesError) as e:
+            return Response(
+                {"detail": " ".join(e.messages), "code": e.code},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         except SourceMismatchError as e:
             return Response(
                 {"code": "source_mismatch", "detail": str(e)},
                 status=status.HTTP_400_BAD_REQUEST,
             )
         except ValidationError as e:
-            return Response({"detail": str(e)}, status=status.HTTP_409_CONFLICT)
+            # files_not_ready, commit_linked; anything else keeps the generic code
+            return Response(
+                {"detail": " ".join(e.messages), "code": e.code or "invalid"},
+                status=status.HTTP_409_CONFLICT,
+            )
         return Response(VersionSerializer(version).data)
 
     @action(detail=True, methods=["post"])
@@ -261,7 +282,9 @@ class TaskViewSet(viewsets.ModelViewSet):
         try:
             master = point_master(version, manual=True)
         except PublishNotReadyError as e:
-            return Response({"detail": str(e)}, status=status.HTTP_409_CONFLICT)
+            return Response(
+                {"detail": str(e), "code": e.code}, status=status.HTTP_409_CONFLICT
+            )
         return Response(FileSerializer(master).data)
 
 
@@ -271,7 +294,7 @@ class VersionViewSet(
     mixins.UpdateModelMixin,
     viewsets.GenericViewSet,
 ):
-    queryset = Version.objects.all()
+    queryset = Version.objects.all().order_by("-version", "id")
     serializer_class = VersionSerializer
     permission_classes = [permissions.IsAuthenticated, ActionTierPermission]
     filter_backends = [DjangoFilterBackend, OrderingFilter, AccessScopeFilterBackend]
@@ -281,10 +304,10 @@ class VersionViewSet(
         "list": "any",
         "retrieve": "any",
         "create": "staff",
-        "update": "staff",
-        "partial_update": "staff",
+        "update": "supervisor",
+        "partial_update": "supervisor",
         "files": "staff",
-        "export_to_library": "staff",
+        "export_to_library": "supervisor",
     }
     client_project_lookup_paths = [  # noqa: RUF012
         "task__cut_unit__project",

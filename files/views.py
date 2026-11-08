@@ -1,5 +1,6 @@
 from argparse import Action
 
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.shortcuts import get_object_or_404
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import mixins, permissions, status, viewsets
@@ -25,13 +26,19 @@ from files.services import (
     WipExistsError,
     WipStorageDisabledError,
     register_file,
+    stage_blob,
     upload_file,
 )
-from files.storage import ProductionPathError
+from files.storage import PROBE_NAME, ProductionPathError, ensure_probe
+from django.conf import settings
+from tasks.services import CLIENT_PLATFORMS, client_path, client_root
 from tasks.models import Commit, Task, Version
 from tasks.services import COMMIT_ROLES
 from tasks.views import CommitViewSet, TaskViewSet, VersionViewSet
 
+
+# roles that belong to the task and need no version or commit
+TASK_ROLES = ("export", "resource")
 
 UPLOAD_ERRORS = (
     WipStorageDisabledError,
@@ -72,9 +79,9 @@ def _resolve_upload_targets(request):
             scope_queryset(request, Task.objects.all(), TaskViewSet),
             pk=request.data.get("task_id"),
         )
-    elif role == "export":
+    elif role in TASK_ROLES:
         return Response(
-            {"detail": "task_id is required for exports."},
+            {"detail": f"task_id is required for {role} files."},
             status=status.HTTP_400_BAD_REQUEST,
         )
     version_id = request.data.get("version_id")
@@ -101,8 +108,8 @@ def _resolve_upload_targets(request):
         if task is not None:
             commits = commits.filter(task=task)
         commit = get_object_or_404(commits, pk=commit_id)
-    elif version_id or role != "export":
-        # an export may leave the version out. A version of another task is
+    elif version_id or role not in TASK_ROLES:
+        # an export or resource may leave the version out (a resource takes none: 400 later). A version of another task is
         # a 404, same as an unknown one.
         versions = scope_queryset(request, Version.objects.all(), VersionViewSet)
         if task is not None:
@@ -158,6 +165,7 @@ class FileViewSet(
         "retrieve": "any",
         "upload": "staff",
         "register": "staff",
+        "staging": "staff",
         "download": "any",
     }
 
@@ -198,6 +206,30 @@ class FileViewSet(
             status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
         )
 
+    @action(methods=["post"], detail=False, url_path="staging")
+    def staging(self, request):
+        """
+        Park bytes on the server for a later register (a remote user's bundle
+        members). Multipart: file, hash. No database row; the staging_key is the
+        handle. Unused blobs are cleared by `manage.py prune_staging`.
+        """
+        uploaded_file = request.FILES.get("file")
+        if not uploaded_file:
+            return Response(
+                {"detail": "file is required."}, status=status.HTTP_400_BAD_REQUEST
+            )
+        try:
+            key, size, digest = stage_blob(uploaded_file, request.data.get("hash"))
+        except VerificationFailedError as exc:
+            return Response(
+                {"code": "verification_failed", "reason": exc.reason, "detail": str(exc)},
+                status=status.HTTP_409_CONFLICT,
+            )
+        return Response(
+            {"staging_key": str(key), "size": size, "hash": digest},
+            status=status.HTTP_201_CREATED,
+        )
+
     @action(methods=["post"], detail=False, url_path="register")
     def register(self, request):
         """
@@ -206,6 +238,20 @@ class FileViewSet(
         instead of the file.
         """
         kind = request.data.get("kind") or "single"
+        if getattr(request.user, "site", "studio") == "remote" and not (
+            # remote users have no access to the share, so no temp files of their own;
+            # a bundle from blobs they staged over HTTP is fine
+            kind == "bundle"
+            and request.data.get("staging_keys") is not None
+            and request.data.get("tmp_names") is None
+        ):
+            return Response(
+                {
+                    "code": "remote_site",
+                    "detail": "Users working remotely must use upload, or staging_keys for a bundle.",
+                },
+                status=status.HTTP_403_FORBIDDEN,
+            )
         if kind not in ("single", "bundle"):
             return Response(
                 {"kind": ['Must be "single" or "bundle".']},
@@ -225,6 +271,7 @@ class FileViewSet(
                 file_obj, outcome = register_bundle(
                     manifest=request.data.get("manifest"),
                     tmp_names=request.data.get("tmp_names"),
+                    staging_keys=request.data.get("staging_keys"),
                     version=version,
                     task=task,
                     commit=commit,
@@ -331,3 +378,31 @@ class AnnotationViewSet(viewsets.ModelViewSet):
         "update": "staff",
         "destroy": "staff",
     }
+
+
+class StorageViewSet(viewsets.GenericViewSet):
+    """Where the production share is, as a client on a given platform sees it."""
+
+    permission_classes = [permissions.IsAuthenticated, ActionTierPermission]
+    action_tiers = {"list": "staff"}
+    pagination_class = None
+
+    def list(self, request):
+        platform = request.query_params.get("platform")
+        if platform not in CLIENT_PLATFORMS:
+            return Response(
+                {"detail": f"platform must be one of: {', '.join(CLIENT_PLATFORMS)}."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            client_root(platform)  # also refuses a platform with no configured root
+        except DjangoValidationError as exc:
+            return Response({"detail": exc.messages}, status=status.HTTP_400_BAD_REQUEST)
+        token = ensure_probe()
+        return Response(
+            {
+                "root": settings.CLIENT_STORAGE_ROOTS[platform],
+                "probe_path": client_path(platform, PROBE_NAME),
+                "token": token,
+            }
+        )
