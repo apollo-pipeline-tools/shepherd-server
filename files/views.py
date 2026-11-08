@@ -9,6 +9,7 @@ from rest_framework.response import Response
 from core.filters import AccessScopeFilterBackend
 from core.permissions import ActionTierPermission, IsAdminOrReadOnly, IsAuthorOrModerator
 from core.services import scope_queryset
+from files.bundles import ApplyFailedError, register_bundle
 from files.filters import FileFilter
 from files.models import Annotation, File, FileType, LinkFile
 from files.serializers import (
@@ -20,13 +21,103 @@ from files.serializers import (
 from files.services import (
     PathConflictError,
     PublishExistsError,
+    VerificationFailedError,
     WipExistsError,
     WipStorageDisabledError,
+    register_file,
     upload_file,
 )
+from files.storage import ProductionPathError
 from tasks.models import Commit, Task, Version
 from tasks.services import COMMIT_ROLES
 from tasks.views import CommitViewSet, TaskViewSet, VersionViewSet
+
+
+UPLOAD_ERRORS = (
+    WipStorageDisabledError,
+    WipExistsError,
+    PublishExistsError,
+    PathConflictError,
+)
+
+
+def _upload_error_response(exc):
+    """The response for an error raised by upload_file / register_file."""
+    if isinstance(exc, WipStorageDisabledError):
+        return Response(
+            {"code": "wip_storage_disabled", "detail": str(exc)},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    code = {
+        WipExistsError: "wip_exists",
+        PublishExistsError: "publish_exists",
+        PathConflictError: "path_conflict",
+    }[type(exc)]
+    return Response(
+        {"code": code, "detail": str(exc), "existing_file": str(exc.existing_file.id)},
+        status=status.HTTP_409_CONFLICT,
+    )
+
+
+def _resolve_upload_targets(request):
+    """
+    The task, version, commit and source file named in an upload or register body,
+    each looked up within the user's scope (unknown or out of scope is a 404), as
+    (task, version, commit, source); or a 400 Response for a missing id.
+    """
+    role = request.data.get("role")
+    task = version = commit = None
+    if request.data.get("task_id"):
+        task = get_object_or_404(
+            scope_queryset(request, Task.objects.all(), TaskViewSet),
+            pk=request.data.get("task_id"),
+        )
+    elif role == "export":
+        return Response(
+            {"detail": "task_id is required for exports."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    version_id = request.data.get("version_id")
+    commit_id = request.data.get("commit_id")
+    if role in COMMIT_ROLES or (role == "export" and commit_id):
+        # wip files and previews belong to a commit (which fixes the task), exports
+        # may. A commit of another task is a 404, like an unknown one.
+        if role == "export" and version_id:
+            return Response(
+                {"detail": "An export takes a version_id or a commit_id, not both."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if role == "preview" and version_id:
+            return Response(
+                {"detail": "A preview belongs to a commit; use commit_id, not version_id."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if not commit_id:
+            return Response(
+                {"detail": f"commit_id is required for {role} files."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        commits = scope_queryset(request, Commit.objects.all(), CommitViewSet)
+        if task is not None:
+            commits = commits.filter(task=task)
+        commit = get_object_or_404(commits, pk=commit_id)
+    elif version_id or role != "export":
+        # an export may leave the version out. A version of another task is
+        # a 404, same as an unknown one.
+        versions = scope_queryset(request, Version.objects.all(), VersionViewSet)
+        if task is not None:
+            versions = versions.filter(task=task)
+        version = get_object_or_404(versions, pk=version_id)
+    source = None
+    if request.data.get("source_file_id"):
+        # the file this upload was made from; unknown or out of scope is a 404
+        source = get_object_or_404(
+            scope_queryset(
+                request, File.objects.filter(deleted_at__isnull=True), FileViewSet
+            ),
+            pk=request.data.get("source_file_id"),
+        )
+    return task, version, commit, source
 
 
 class FileTypeViewSet(viewsets.ModelViewSet):
@@ -66,63 +157,17 @@ class FileViewSet(
         "list": "any",
         "retrieve": "any",
         "upload": "staff",
+        "register": "staff",
         "download": "any",
     }
 
     @action(methods=["post"], detail=False, url_path="upload")
     def upload(self, request):
+        targets = _resolve_upload_targets(request)
+        if isinstance(targets, Response):
+            return targets
+        task, version, commit, source = targets
         role = request.data.get("role")
-        task = version = commit = None
-        if request.data.get("task_id"):
-            task = get_object_or_404(
-                scope_queryset(request, Task.objects.all(), TaskViewSet),
-                pk=request.data.get("task_id"),
-            )
-        elif role == "export":
-            return Response(
-                {"detail": "task_id is required for exports."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        version_id = request.data.get("version_id")
-        commit_id = request.data.get("commit_id")
-        if role in COMMIT_ROLES or (role == "export" and commit_id):
-            # wip files and previews belong to a commit (which fixes the task), exports
-            # may. A commit of another task is a 404, like an unknown one.
-            if role == "export" and version_id:
-                return Response(
-                    {"detail": "An export takes a version_id or a commit_id, not both."},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-            if role == "preview" and version_id:
-                return Response(
-                    {"detail": "A preview belongs to a commit; use commit_id, not version_id."},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-            if not commit_id:
-                return Response(
-                    {"detail": f"commit_id is required for {role} files."},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-            commits = scope_queryset(request, Commit.objects.all(), CommitViewSet)
-            if task is not None:
-                commits = commits.filter(task=task)
-            commit = get_object_or_404(commits, pk=commit_id)
-        elif version_id or role != "export":
-            # an export may leave the version out. A version of another task is
-            # a 404, same as an unknown one.
-            versions = scope_queryset(request, Version.objects.all(), VersionViewSet)
-            if task is not None:
-                versions = versions.filter(task=task)
-            version = get_object_or_404(versions, pk=version_id)
-        source = None
-        if request.data.get("source_file_id"):
-            # the file this upload was made from; unknown or out of scope is a 404
-            source = get_object_or_404(
-                scope_queryset(
-                    request, File.objects.filter(deleted_at__isnull=True), FileViewSet
-                ),
-                pk=request.data.get("source_file_id"),
-            )
         uploaded_file = request.FILES.get("file")
         if not uploaded_file:
             return Response(
@@ -143,40 +188,89 @@ class FileViewSet(
                 suffix=request.data.get("suffix"),
                 user=request.user,
             )
-        except WipStorageDisabledError as exc:
-            return Response(
-                {"code": "wip_storage_disabled", "detail": str(exc)},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        except WipExistsError as exc:
-            return Response(
-                {
-                    "code": "wip_exists",
-                    "detail": str(exc),
-                    "existing_file": str(exc.existing_file.id),
-                },
-                status=status.HTTP_409_CONFLICT,
-            )
-        except PublishExistsError as exc:
-            return Response(
-                {
-                    "code": "publish_exists",
-                    "detail": str(exc),
-                    "existing_file": str(exc.existing_file.id),
-                },
-                status=status.HTTP_409_CONFLICT,
-            )
-        except PathConflictError as exc:
-            return Response(
-                {
-                    "code": "path_conflict",
-                    "detail": str(exc),
-                    "existing_file": str(exc.existing_file.id),
-                },
-                status=status.HTTP_409_CONFLICT,
-            )
+        except UPLOAD_ERRORS as exc:
+            return _upload_error_response(exc)
 
         # 201 only when a row was created; a dedup hit or an in-place export update is 200
+        created = outcome == "created"
+        return Response(
+            self.get_serializer(file_obj).data,
+            status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
+        )
+
+    @action(methods=["post"], detail=False, url_path="register")
+    def register(self, request):
+        """
+        Like upload, but the client already wrote the bytes into the project folder
+        as "<final filename>.<hex>.tmp"; the body carries size, hash and tmp_name
+        instead of the file.
+        """
+        kind = request.data.get("kind") or "single"
+        if kind not in ("single", "bundle"):
+            return Response(
+                {"kind": ['Must be "single" or "bundle".']},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if kind == "bundle" and request.data.get("role") != "export":
+            return Response(
+                {"kind": ["Only exports can be bundles."]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        targets = _resolve_upload_targets(request)
+        if isinstance(targets, Response):
+            return targets
+        task, version, commit, source = targets
+        try:
+            if kind == "bundle":
+                file_obj, outcome = register_bundle(
+                    manifest=request.data.get("manifest"),
+                    tmp_names=request.data.get("tmp_names"),
+                    version=version,
+                    task=task,
+                    commit=commit,
+                    source=source,
+                    role=request.data.get("role"),
+                    file_type_name=request.data.get("file_type_name"),
+                    export_name=request.data.get("export_name"),
+                    user=request.user,
+                )
+            else:
+                file_obj, outcome = register_file(
+                    tmp_name=request.data.get("tmp_name"),
+                    size=request.data.get("size"),
+                    declared_hash=request.data.get("hash"),
+                    version=version,
+                    task=task,
+                    commit=commit,
+                    source=source,
+                    role=request.data.get("role"),
+                    file_type_name=request.data.get("file_type_name"),
+                    export_name=request.data.get("export_name"),
+                    suffix=request.data.get("suffix"),
+                    user=request.user,
+                )
+        except VerificationFailedError as exc:
+            body = {"code": "verification_failed", "reason": exc.reason, "detail": str(exc)}
+            if exc.member is not None:
+                body["member"] = exc.member
+            return Response(body, status=status.HTTP_409_CONFLICT)
+        except ApplyFailedError as exc:
+            return Response(
+                {
+                    "code": "apply_failed",
+                    "detail": f"Could not apply the bundle: {exc}",
+                    "file": str(exc.file.id) if exc.file is not None else None,
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+        except ProductionPathError as exc:
+            return Response(
+                {"code": "production_path_error", "detail": str(exc)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        except UPLOAD_ERRORS as exc:
+            return _upload_error_response(exc)
+
         created = outcome == "created"
         return Response(
             self.get_serializer(file_obj).data,

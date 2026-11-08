@@ -52,11 +52,15 @@ def test_blank_root_dir_defaults_to_the_code(admin):
 
 
 @pytest.mark.django_db
-def test_root_dir_is_validated_on_update_too(admin):
+@pytest.mark.parametrize("value", ["other", "/etc"])
+def test_root_dir_cannot_change_after_create(admin, value):
     project = ProjectFactory(root_dir="ok")
     url = reverse("project-detail", args=[project.id])
-    assert admin.patch(url, {"root_dir": "/etc"}).status_code == status.HTTP_400_BAD_REQUEST
-    assert Project.objects.get(pk=project.pk).root_dir == "ok"
+    response = admin.patch(url, {"root_dir": value, "name": "Renamed"})
+    assert response.status_code == status.HTTP_200_OK  # ignored, like other immutable fields
+    assert response.json()["root_dir"] == "ok"
+    project.refresh_from_db()
+    assert (project.root_dir, project.name) == ("ok", "Renamed")
 
 
 @pytest.mark.django_db

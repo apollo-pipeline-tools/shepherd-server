@@ -37,6 +37,8 @@ class FileSerializer(serializers.ModelSerializer):
             "role",
             "suffix",
             "export_name",
+            "kind",
+            "manifest",
             "storage_mode",
             "upload_status",
             "save_status",

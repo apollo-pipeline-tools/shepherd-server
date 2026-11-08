@@ -1,6 +1,10 @@
 from rest_framework import serializers
 
-from core.serializers import ClientHiddenFieldsMixin, NameFieldsMixin
+from core.serializers import (
+    ClientHiddenFieldsMixin,
+    ImmutableFieldsMixin,
+    NameFieldsMixin,
+)
 from productions.models import (
     Asset,
     CutUnit,
@@ -10,7 +14,11 @@ from productions.models import (
 )
 
 
-class ProjectSerializer(NameFieldsMixin, ClientHiddenFieldsMixin, serializers.ModelSerializer):
+class ProjectSerializer(
+    ImmutableFieldsMixin, NameFieldsMixin, ClientHiddenFieldsMixin, serializers.ModelSerializer
+):
+    # files are filed under root_dir; moving it would orphan every stored path
+    immutable_fields = ("root_dir",)
     # server paths, internal metadata and staff ids are not for clients
     client_hidden_fields = ("root_dir", "render_dir", "store_wip", "storage_mode", "metadata", "team")
 

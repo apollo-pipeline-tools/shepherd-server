@@ -45,6 +45,13 @@ class File(BaseModel):
     ]
     role = models.CharField(max_length=20, choices=ROLE_CHOICES)
 
+    # "bundle": an export that is a folder of files (role export only). `path` is the
+    # folder, `manifest` lists its members [{name, size, hash}], `size` is their sum
+    # and `hash` is bundle_hash(manifest).
+    KINDS = [("single", "Single"), ("bundle", "Bundle")]
+    kind = models.CharField(max_length=10, choices=KINDS, default="single")
+    manifest = models.JSONField(default=list, blank=True)
+
     # The naming inputs this path was built from (stored: rules may change later)
     suffix = models.CharField(max_length=100, blank=True)
     export_name = models.CharField(max_length=100, blank=True)
@@ -131,6 +138,10 @@ class File(BaseModel):
                 fields=["task"],
                 condition=Q(role="master", deleted_at__isnull=True),
                 name="one_active_master_per_task",
+            ),
+            models.CheckConstraint(
+                condition=Q(kind="single") | Q(role="export"),
+                name="only_exports_are_bundles",
             ),
         ]
 

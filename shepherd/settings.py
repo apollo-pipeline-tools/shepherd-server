@@ -36,6 +36,8 @@ CLIENT_STORAGE_ROOTS = config(
 # FILE_COPY_MODE: "inline" copies in the request (after commit); "celery" queues copy_to_production.
 FILE_STAGING_ROOT = config("FILE_STAGING_ROOT", default="/data/staging")
 FILE_COPY_MODE = config("FILE_COPY_MODE", default="inline")
+# POST /files/register/: re-hash the client's temp file (size is always checked).
+REGISTER_VERIFY_HASH = config("REGISTER_VERIFY_HASH", default=True, cast=bool)
 
 # WIP (commit) files kept on the server. STORE_WIP_DEFAULT seeds Project.store_wip for
 # new projects. WIP_KEEP_LAST: default for `manage.py prune_wip` (keep the files of the
