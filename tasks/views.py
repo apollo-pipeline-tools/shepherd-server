@@ -9,7 +9,6 @@ from rest_framework.response import Response
 from core.filters import AccessScopeFilterBackend
 from core.mixins import idempotent
 from core.permissions import (
-    IsAdminOrReadOnly,
     ActionTierPermission,
     IsAuthorOrModerator,
 )
@@ -65,7 +64,6 @@ class PriorityLevelViewSet(viewsets.ModelViewSet):
     serializer_class = PriorityLevelSerializer
     permission_classes = [
         permissions.IsAuthenticated,
-        IsAdminOrReadOnly,
         ActionTierPermission,
     ]
     action_tiers = {
@@ -83,7 +81,6 @@ class TaskTypeViewSet(viewsets.ModelViewSet):
     serializer_class = TaskTypeSerializer
     permission_classes = [
         permissions.IsAuthenticated,
-        IsAdminOrReadOnly,
         ActionTierPermission,
     ]
     filter_backends = [DjangoFilterBackend, OrderingFilter]
@@ -103,7 +100,6 @@ class TaskStatusViewSet(viewsets.ModelViewSet):
     serializer_class = TaskStatusSerializer
     permission_classes = [
         permissions.IsAuthenticated,
-        IsAdminOrReadOnly,
         ActionTierPermission,
     ]
     filter_backends = [DjangoFilterBackend, OrderingFilter, AccessScopeFilterBackend]

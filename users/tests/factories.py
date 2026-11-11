@@ -9,7 +9,6 @@ class RoleFactory(DjangoModelFactory):
         model = Role
 
     name = factory.Sequence(lambda n: f"Role {n}")
-    rank = 1
     is_supervisor = False
     is_admin = False
 

@@ -33,13 +33,20 @@ services:
     build: 
       context: .
       target: runtime
+      network: host
+      args:
+        http_proxy: http://127.0.0.1:10809
+        https_proxy: http://127.0.0.1:10809
+        HTTP_PROXY: http://127.0.0.1:10809
+        HTTPS_PROXY: http://127.0.0.1:10809
     command: sleep infinity # daphne -b 0.0.0.0 -p 8000 shepherd.asgi:application
     env_file: .env
     user: root # to give root access to the dev container
     ports:
       - "8000:8000"
     volumes:
-      # Mount the local directory for hot-reloading in development
+      - ./_storage/projects:/data/projects
+      - ./_storage/staging:/data/staging    
       - .:/app
     depends_on:
       db:

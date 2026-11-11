@@ -37,7 +37,9 @@ services:
     env_file: .env
     ports:
       - "8000:8000"
-    volumes: []
+    volumes:
+      - ./_storage/projects:/data/projects
+      - ./_storage/staging:/data/staging    
     depends_on:
       db:
         condition: service_healthy

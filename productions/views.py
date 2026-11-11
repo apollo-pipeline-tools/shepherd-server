@@ -9,8 +9,6 @@ from rest_framework.response import Response
 
 from core.filters import AccessScopeFilterBackend
 from core.permissions import (
-    IsAdminOrReadOnly,
-    IsSupervisorOrReadOnly,
     ActionTierPermission,
 )
 from productions.filters import VariationFilter
@@ -38,7 +36,6 @@ class ProjectViewSet(viewsets.ModelViewSet):
     serializer_class = ProjectSerializer
     permission_classes = [
         permissions.IsAuthenticated,
-        IsAdminOrReadOnly,
         ActionTierPermission,
     ]
     filter_backends = [DjangoFilterBackend, OrderingFilter, AccessScopeFilterBackend]
@@ -51,7 +48,7 @@ class ProjectViewSet(viewsets.ModelViewSet):
         "create": "admin",
         "update": "admin",
         "destroy": "admin",
-        "team": "admin",
+        "team": "staff",  # GET only; the POST branch checks is_admin itself
         "remove_team_member": "admin",
     }
 
@@ -99,7 +96,6 @@ class CutUnitViewSet(viewsets.ModelViewSet):
     serializer_class = CutUnitSerializer
     permission_classes = [
         permissions.IsAuthenticated,
-        IsSupervisorOrReadOnly,
         ActionTierPermission,
     ]
     filter_backends = [DjangoFilterBackend, OrderingFilter, AccessScopeFilterBackend]
@@ -107,8 +103,8 @@ class CutUnitViewSet(viewsets.ModelViewSet):
     ordering_fields = ["name", "start_frame", "created_at"]
     client_project_lookup_paths = ["project"]
     action_tiers = {
-        "list": "staff",
-        "retrieve": "staff",
+        "list": "any",
+        "retrieve": "any",
         "create": "supervisor",
         "update": "supervisor",
         "destroy": "supervisor",
@@ -140,7 +136,6 @@ class AssetViewSet(viewsets.ModelViewSet):
     serializer_class = AssetSerializer
     permission_classes = [
         permissions.IsAuthenticated,
-        IsSupervisorOrReadOnly,
         ActionTierPermission,
     ]
     filter_backends = [DjangoFilterBackend, OrderingFilter, AccessScopeFilterBackend]
@@ -148,8 +143,8 @@ class AssetViewSet(viewsets.ModelViewSet):
     ordering_fields = ["name", "created_at"]
     client_project_lookup_paths = ["project"]
     action_tiers = {
-        "list": "staff",
-        "retrieve": "staff",
+        "list": "any",
+        "retrieve": "any",
         "create": "supervisor",
         "update": "supervisor",
         "destroy": "supervisor",
@@ -166,7 +161,6 @@ class VariationViewSet(viewsets.ModelViewSet):
     serializer_class = VariationSerializer
     permission_classes = [
         permissions.IsAuthenticated,
-        IsSupervisorOrReadOnly,
         ActionTierPermission,
     ]
     filter_backends = [DjangoFilterBackend, OrderingFilter, AccessScopeFilterBackend]

@@ -56,7 +56,7 @@ class UserSelfUpdateSerializer(UserSerializer):
 
 class UserAdminUpdateSerializer(UserSerializer):
     """
-    Used when the caller has_extended_access(). role, departments, and
+    Used when the caller is an admin. role, departments, site, and
     is_active become writable. is_staff is deliberately never exposed here —
     that's Django admin-site access, a different and more sensitive lever
     than application Role, and stays admin-only via the Django admin itself.

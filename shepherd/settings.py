@@ -47,7 +47,9 @@ REGISTER_VERIFY_HASH = config("REGISTER_VERIFY_HASH", default=True, cast=bool)
 # last N commits per task); unset means pruning is disabled.
 STORE_WIP_DEFAULT = config("STORE_WIP_DEFAULT", default=True, cast=bool)
 WIP_KEEP_LAST = config(
-    "WIP_KEEP_LAST", default=None, cast=lambda v: int(v) if v not in (None, "") else None
+    "WIP_KEEP_LAST",
+    default=None,
+    cast=lambda v: int(v) if v not in (None, "") else None,
 )
 
 # Quick-start development settings - unsuitable for production
@@ -59,7 +61,7 @@ SECRET_KEY = "django-insecure-t7%)+bwe_$fve3ag%$3d6o$&g$&7u6wp_3-2%xudcobksn5tdn
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = True
 
-ALLOWED_HOSTS = []
+ALLOWED_HOSTS = ["*"]
 
 # Application definition
 

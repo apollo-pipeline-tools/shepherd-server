@@ -196,6 +196,7 @@ def test_variation_filter_by_asset_query_param(api_client):
 def test_project_team_add_requires_admin(api_client):
     project = ProjectFactory()
     user = UserFactory(role=None)
+    project.team.add(user)  # in scope, so the admin-only POST branch is what refuses
     target = UserFactory()
     api_client.force_authenticate(user=user)
 

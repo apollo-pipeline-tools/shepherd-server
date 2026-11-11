@@ -8,7 +8,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 
 from core.filters import AccessScopeFilterBackend
-from core.permissions import ActionTierPermission, IsAdminOrReadOnly, IsAuthorOrModerator
+from core.permissions import ActionTierPermission, IsAuthorOrModerator
 from core.services import scope_queryset
 from files.bundles import ApplyFailedError, register_bundle
 from files.filters import FileFilter
@@ -132,7 +132,6 @@ class FileTypeViewSet(viewsets.ModelViewSet):
     serializer_class = FileTypeSerializer
     permission_classes = [
         permissions.IsAuthenticated,
-        IsAdminOrReadOnly,
         ActionTierPermission,
     ]
     action_tiers = {

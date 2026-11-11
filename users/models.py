@@ -17,8 +17,6 @@ class Department(BaseModel):
 class Role(BaseModel):
 
     name = models.CharField(max_length=100, unique=True)
-    rank = models.IntegerField()
-    permissions = models.ManyToManyField("auth.Permission", blank=True)
     is_supervisor = models.BooleanField(
         default=False,
         help_text="Can review/approve work and manage task assignments across artists.",
@@ -33,7 +31,7 @@ class Role(BaseModel):
     )
 
     def __str__(self):
-        return f"{self.name} (Rank: {self.rank})"
+        return self.name
 
 
 class User(AbstractBaseUser, PermissionsMixin, BaseModel):
