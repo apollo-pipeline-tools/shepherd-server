@@ -10,7 +10,7 @@ omission loud, naming the viewset and action.
 import pytest
 from django.urls import URLPattern, URLResolver, get_resolver
 
-from core.permissions import TIER_CHECKS, ActionTierPermission
+from core.permissions import ActionTierPermission, is_valid_tier
 
 # Views that deliberately do not use ActionTierPermission. test_opt_out_views_...
 # below checks they really don't, so an entry here can't hide a view that falls
@@ -64,7 +64,7 @@ def test_tiers_name_real_tiers():
         if cls.__name__ in OPT_OUT:
             continue
         for action, tier in (getattr(cls, "action_tiers", None) or {}).items():
-            if tier not in TIER_CHECKS:
+            if not is_valid_tier(tier):
                 problems.append(f"{cls.__name__}.{action}: unknown tier {tier!r}")
     assert not problems, "\n".join(problems)
 

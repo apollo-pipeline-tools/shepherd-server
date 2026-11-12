@@ -4,6 +4,7 @@ from core.serializers import (
     ClientHiddenFieldsMixin,
     ImmutableFieldsMixin,
     NameFieldsMixin,
+    ScopedRelatedFieldsMixin,
 )
 from productions.models import (
     Asset,
@@ -46,8 +47,14 @@ class ProjectSerializer(
         read_only_fields = ["id"]
 
 
-class CutUnitSerializer(NameFieldsMixin, ClientHiddenFieldsMixin, serializers.ModelSerializer):
+class CutUnitSerializer(
+    ScopedRelatedFieldsMixin, NameFieldsMixin, ClientHiddenFieldsMixin, serializers.ModelSerializer
+):
     client_hidden_fields = ("metadata",)
+    scoped_fields = {  # noqa: RUF012
+        "project": "productions.views.ProjectViewSet",
+        "parent": "productions.views.CutUnitViewSet",
+    }
 
     class Meta:
         model = CutUnit
@@ -81,8 +88,14 @@ class CutUnitSerializer(NameFieldsMixin, ClientHiddenFieldsMixin, serializers.Mo
         return attrs
 
 
-class AssetSerializer(NameFieldsMixin, ClientHiddenFieldsMixin, serializers.ModelSerializer):
+class AssetSerializer(
+    ScopedRelatedFieldsMixin, NameFieldsMixin, ClientHiddenFieldsMixin, serializers.ModelSerializer
+):
     client_hidden_fields = ("metadata",)
+    scoped_fields = {  # noqa: RUF012
+        "project": "productions.views.ProjectViewSet",
+        "parent": "productions.views.AssetViewSet",
+    }
 
     class Meta:
         model = Asset
@@ -103,7 +116,9 @@ class AssetSerializer(NameFieldsMixin, ClientHiddenFieldsMixin, serializers.Mode
         validators = []
 
 
-class VariationSerializer(NameFieldsMixin, serializers.ModelSerializer):
+class VariationSerializer(ScopedRelatedFieldsMixin, NameFieldsMixin, serializers.ModelSerializer):
+    scoped_fields = {"head": "productions.views.AssetViewSet"}  # noqa: RUF012
+
     class Meta:
         model = Variation
         fields = ["id", "head", "number", "name", "thumbnail", "cuts"]

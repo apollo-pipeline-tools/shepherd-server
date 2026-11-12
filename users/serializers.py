@@ -5,6 +5,8 @@ from rest_framework_simplejwt.serializers import (
 )
 from rest_framework_simplejwt.tokens import RefreshToken
 from django.utils import timezone
+from core.capabilities import CAPABILITIES
+from core.permissions import CAP_PREFIX, has_tier
 from users.models import User, JWTToken
 
 
@@ -25,8 +27,15 @@ class UserSerializer(serializers.ModelSerializer):
             "is_active",
             "last_seen",
             "site",
+            "capabilities",
         ]
-        read_only_fields = ["id", "is_active", "last_seen", "site"]
+        read_only_fields = ["id", "is_active", "last_seen", "site", "capabilities"]
+
+    capabilities = serializers.SerializerMethodField()
+
+    def get_capabilities(self, user):
+        """Effective capabilities (role list plus whatever the role flags imply)."""
+        return [c for c in CAPABILITIES if has_tier(user, f"{CAP_PREFIX}{c}")]
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
@@ -34,6 +43,7 @@ class UserSerializer(serializers.ModelSerializer):
         user = getattr(self.context.get("request"), "user", None)
         if user is not None and instance.pk != user.pk and not getattr(user, "is_admin", False):
             data.pop("site", None)
+            data.pop("capabilities", None)
         return data
 
 

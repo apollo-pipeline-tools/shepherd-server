@@ -1,5 +1,3 @@
-from re import A
-
 from django.shortcuts import get_object_or_404
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import permissions, status, viewsets
@@ -10,7 +8,9 @@ from rest_framework.response import Response
 from core.filters import AccessScopeFilterBackend
 from core.permissions import (
     ActionTierPermission,
+    require_tier,
 )
+from core.services import scope_queryset
 from productions.filters import VariationFilter
 from productions.models import Asset, CutUnit, Project, Variation
 from productions.serializers import (
@@ -27,6 +27,9 @@ from productions.services import (
 )
 from users.models import User
 from users.serializers import UserSerializer
+
+
+TEAM_MANAGE_TIER = "cap:manage_team"
 
 
 class ProjectViewSet(viewsets.ModelViewSet):
@@ -48,8 +51,8 @@ class ProjectViewSet(viewsets.ModelViewSet):
         "create": "admin",
         "update": "admin",
         "destroy": "admin",
-        "team": "staff",  # GET only; the POST branch checks is_admin itself
-        "remove_team_member": "admin",
+        "team": "staff",  # GET only; POST is checked inline against TEAM_MANAGE_TIER
+        "remove_team_member": TEAM_MANAGE_TIER,
     }
 
     # def get_queryset(self):
@@ -66,8 +69,7 @@ class ProjectViewSet(viewsets.ModelViewSet):
                 UserSerializer(project.team.all(), many=True).data,
                 status=status.HTTP_200_OK,
             )
-        if not request.user.is_admin:
-            return Response(status=status.HTTP_403_FORBIDDEN)
+        require_tier(request.user, TEAM_MANAGE_TIER)
 
         user = get_object_or_404(User, pk=request.data.get("user_id"))
         add_person_to_team(project, user)
@@ -78,8 +80,6 @@ class ProjectViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=["delete"], url_path="team/(?P<user_id>[^/.]+)")
     def remove_team_member(self, request, pk=None, user_id=None):
-        if not request.user.is_admin:
-            return Response(status=status.HTTP_403_FORBIDDEN)
         project = self.get_object()
         user = get_object_or_404(User, pk=user_id)
         remove_person_from_team(project, user)
@@ -168,8 +168,8 @@ class VariationViewSet(viewsets.ModelViewSet):
     ordering_fields = ["number", "created_at"]
     client_project_lookup_paths = ["head__project"]
     action_tiers = {
-        "list": "staff",
-        "retrieve": "staff",
+        "list": "any",
+        "retrieve": "any",
         "create": "supervisor",
         "update": "supervisor",
         "destroy": "supervisor",
@@ -181,11 +181,10 @@ class VariationViewSet(viewsets.ModelViewSet):
         variation = self.get_object()
         if request.method == "GET":
             return Response(CutUnitSerializer(variation.cuts.all(), many=True).data)
-        if not request.user.is_supervisor:
-            return Response(status=status.HTTP_403_FORBIDDEN)
+        require_tier(request.user, "supervisor")
 
         cut_unit = get_object_or_404(
-            scope_queryset(request, Version.objects.all(), CutUnitViewSet),
+            scope_queryset(request, CutUnit.objects.all(), CutUnitViewSet),
             pk=request.data.get("cut_unit_id"),
         )
         add_variation_to_film(variation, cut_unit)

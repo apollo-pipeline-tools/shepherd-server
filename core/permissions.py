@@ -1,4 +1,8 @@
-from rest_framework import permissions
+from rest_framework import exceptions, permissions
+
+from core.capabilities import CAPABILITIES, implied_by
+
+CAP_PREFIX = "cap:"
 
 TIER_CHECKS = {
     "any": lambda u: True,
@@ -6,6 +10,39 @@ TIER_CHECKS = {
     "supervisor": lambda u: u.is_supervisor,
     "admin": lambda u: u.is_admin,
 }
+
+
+def is_valid_tier(tier):
+    if tier in TIER_CHECKS:
+        return True
+    return tier.startswith(CAP_PREFIX) and tier[len(CAP_PREFIX) :] in CAPABILITIES
+
+
+def has_tier(user, tier):
+    """
+    True if `user` satisfies `tier`. "cap:<name>": clients never; supervisors
+    (admin implies it) always; anyone else only if their role lists <name>.
+    An unknown tier or capability name denies.
+    """
+    if tier in TIER_CHECKS:
+        return TIER_CHECKS[tier](user)
+    if not is_valid_tier(tier):
+        return False
+    if getattr(user, "is_client", False):
+        return False
+    name = tier[len(CAP_PREFIX) :]
+    if getattr(user, "is_admin", False):
+        return True
+    if implied_by(name) == "supervisor" and getattr(user, "is_supervisor", False):
+        return True
+    role = getattr(user, "role", None)
+    return name in (getattr(role, "capabilities", None) or [])
+
+
+def require_tier(user, tier):
+    """For inline checks inside an action: same rule as the action_tiers entry."""
+    if not has_tier(user, tier):
+        raise exceptions.PermissionDenied()
 
 
 class IsAdminOrReadOnly(permissions.BasePermission):
@@ -57,4 +94,4 @@ class ActionTierPermission(permissions.BasePermission):
             action = "update"
 
         tier = tiers.get(action, "admin")
-        return TIER_CHECKS[tier](user)
+        return has_tier(user, tier)

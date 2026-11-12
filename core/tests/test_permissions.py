@@ -4,7 +4,7 @@ from django.urls import get_resolver
 
 from core.permissions import IsAdminOrReadOnly, IsSupervisorOrReadOnly
 from users.tests.factories import UserFactory, AdminRoleFactory, SupervisorRoleFactory
-from core.permissions import ActionTierPermission, TIER_CHECKS
+from core.permissions import ActionTierPermission, TIER_CHECKS, is_valid_tier
 
 
 def routed_actions():
@@ -45,7 +45,7 @@ def test_every_routed_action_has_a_tier():
 def test_tier_names_are_valid():
     for cls in routed_actions():
         for a, t in (getattr(cls, "action_tiers", None) or {}).items():
-            assert t in TIER_CHECKS, f"{cls.__name__}.{a} -> unknown tier {t!r}"
+            assert is_valid_tier(t), f"{cls.__name__}.{a} -> unknown tier {t!r}"
 
 
 def test_permission_class_is_installed():

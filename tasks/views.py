@@ -143,7 +143,7 @@ class TaskViewSet(viewsets.ModelViewSet):
         "update": "staff",
         "partial_update": "staff",
         "destroy": "supervisor",
-        "assign": "supervisor",
+        "assign": "cap:assign_tasks",
         "watch": "staff",
         "generate_path_action": "staff",
         "publish": "staff",
@@ -152,7 +152,7 @@ class TaskViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=["post"])
     def assign(self, request, pk=None):
-        # supervisor-tier as a whole, self-assignment included
+        # needs is_supervisor or the assign_tasks capability, self-assignment included
         task = self.get_object()
         add_ids = request.data.get("add", [])
         remove_ids = request.data.get("remove", [])

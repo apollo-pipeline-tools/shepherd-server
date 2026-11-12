@@ -1,4 +1,7 @@
+from django.contrib.postgres.fields import ArrayField
+from django.core.exceptions import ValidationError
 from django.db import models
+from core.capabilities import CAPABILITIES
 from django.contrib.auth.models import AbstractBaseUser, PermissionsMixin
 from core.models import BaseModel
 from users.managers import CustomUserManager
@@ -29,6 +32,21 @@ class Role(BaseModel):
         default=False,
         help_text="Has very limited access. Can only view certain comments, tasks, previews and files.",
     )
+
+    capabilities = ArrayField(
+        models.CharField(max_length=50),
+        default=list,
+        blank=True,
+        help_text="Extra abilities on top of the role flags (see core/capabilities.py).",
+    )
+
+    def clean(self):
+        super().clean()
+        unknown = [c for c in self.capabilities or [] if c not in CAPABILITIES]
+        if unknown:
+            raise ValidationError(
+                {"capabilities": f"Unknown capability: {', '.join(map(str, unknown))}"}
+            )
 
     def __str__(self):
         return self.name

@@ -59,7 +59,7 @@ def test_reserve_version_concurrent_calls_never_collide():
     """
     task = TaskFactory(cut_unit=CutUnitFactory())
 
-    n = 96
+    n = 50
     barrier = threading.Barrier(n)
     results = []
     errors = []

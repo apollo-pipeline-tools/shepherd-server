@@ -59,9 +59,11 @@ WIP_KEEP_LAST = config(
 SECRET_KEY = "django-insecure-t7%)+bwe_$fve3ag%$3d6o$&g$&7u6wp_3-2%xudcobksn5tdn"
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
+# Off unless the environment says otherwise (the dev .env sets DEBUG=True).
+DEBUG = config("DEBUG", default=False, cast=bool)
 
-ALLOWED_HOSTS = ["*"]
+# Comma-separated hostnames. Empty entries are dropped ("".split(",") gives [""]).
+ALLOWED_HOSTS = [h.strip() for h in config("ALLOWED_HOSTS", default="localhost").split(",") if h.strip()]
 
 # Application definition
 
