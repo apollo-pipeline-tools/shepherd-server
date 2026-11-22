@@ -6,7 +6,7 @@ from rest_framework.response import Response
 from rest_framework.decorators import action
 from django.db import connection
 
-from core.mixins import IdempotentCreateMixin, idempotent
+from core.mixins import idempotent
 from core.models import IdempotencyKey
 from users.models import Department
 from users.tests.factories import UserFactory
@@ -20,12 +20,14 @@ class DepartmentSerializer(serializers.ModelSerializer):
         fields = ["id", "name", "short_name", "color"]
 
 
-class EchoCreateViewSet(
-    IdempotentCreateMixin, mixins.CreateModelMixin, viewsets.GenericViewSet
-):
+class EchoCreateViewSet(mixins.CreateModelMixin, viewsets.GenericViewSet):
     queryset = Department.objects.all()
     serializer_class = DepartmentSerializer
     permission_classes = []
+
+    @idempotent
+    def create(self, request, *args, **kwargs):
+        return super().create(request, *args, **kwargs)
 
 
 class ActionViewSet(viewsets.GenericViewSet):

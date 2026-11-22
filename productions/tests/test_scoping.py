@@ -204,3 +204,83 @@ def test_films_post_plain_staff_403(api_client):
     api_client.force_authenticate(user=user)
     r = api_client.post(reverse("variation-films", args=[var.id]), {"cut_unit_id": str(cut.id)})
     assert r.status_code == status.HTTP_403_FORBIDDEN
+
+
+# --- parent fields frozen after create ---
+
+
+@pytest.mark.django_db
+def test_cutunit_project_cannot_change(api_client):
+    cut = CutUnitFactory()
+    other = ProjectFactory()
+    as_supervisor_on(api_client, cut.project, other)
+    api_client.patch(reverse("cutunit-detail", args=[cut.id]), {"project": str(other.id)})
+    cut.refresh_from_db()
+    assert cut.project_id != other.id
+
+
+@pytest.mark.django_db
+def test_asset_project_cannot_change(api_client):
+    asset = AssetFactory()
+    other = ProjectFactory()
+    as_supervisor_on(api_client, asset.project, other)
+    api_client.patch(reverse("asset-detail", args=[asset.id]), {"project": str(other.id)})
+    asset.refresh_from_db()
+    assert asset.project_id != other.id
+
+
+@pytest.mark.django_db
+def test_variation_head_cannot_change(api_client):
+    var = VariationFactory()
+    other_head = AssetFactory(project=var.head.project)
+    as_supervisor_on(api_client, var.head.project)
+    api_client.patch(reverse("variation-detail", args=[var.id]), {"head": str(other_head.id)})
+    var.refresh_from_db()
+    assert var.head_id != other_head.id
+
+
+@pytest.mark.django_db
+def test_cutunit_other_fields_still_editable(api_client):
+    cut = CutUnitFactory()
+    as_supervisor_on(api_client, cut.project)
+    r = api_client.patch(reverse("cutunit-detail", args=[cut.id]), {"end_frame": 1200})
+    assert r.status_code == status.HTTP_200_OK, r.json()
+
+
+# --- Asset.parent must be in the asset's own project ---
+
+
+@pytest.mark.django_db
+def test_asset_parent_in_other_project_400_even_if_in_scope(api_client):
+    a, b = ProjectFactory(), ProjectFactory()
+    foreign = AssetFactory(project=b)
+    as_supervisor_on(api_client, a, b)  # both visible, so only the same-project rule can refuse
+    r = api_client.post(reverse("asset-list"), asset_payload(a, parent=str(foreign.id)))
+    assert r.status_code == status.HTTP_400_BAD_REQUEST
+    assert "same project" in str(r.json()["parent"])
+
+
+@pytest.mark.django_db
+def test_asset_parent_in_same_project_201(api_client):
+    project = ProjectFactory()
+    parent = AssetFactory(project=project)
+    as_supervisor_on(api_client, project)
+    r = api_client.post(reverse("asset-list"), asset_payload(project, parent=str(parent.id)))
+    assert r.status_code == status.HTTP_201_CREATED, r.json()
+
+
+@pytest.mark.django_db
+def test_asset_patch_parent_to_other_project_400(api_client):
+    a, b = ProjectFactory(), ProjectFactory()
+    asset, foreign = AssetFactory(project=a), AssetFactory(project=b)
+    as_supervisor_on(api_client, a, b)
+    r = api_client.patch(reverse("asset-detail", args=[asset.id]), {"parent": str(foreign.id)})
+    assert r.status_code == status.HTTP_400_BAD_REQUEST
+
+
+@pytest.mark.django_db
+def test_asset_cannot_be_its_own_parent(api_client):
+    asset = AssetFactory()
+    as_supervisor_on(api_client, asset.project)
+    r = api_client.patch(reverse("asset-detail", args=[asset.id]), {"parent": str(asset.id)})
+    assert r.status_code == status.HTTP_400_BAD_REQUEST

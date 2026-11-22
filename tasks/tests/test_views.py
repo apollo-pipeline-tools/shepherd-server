@@ -593,3 +593,61 @@ def test_generate_path_absolute_path_follows_the_settings(api_client, gen_setup,
     lin = _gen(api_client, task, version, role="publish", file_type="ma", platform="linux").json()
     assert lin["absolute_path"].startswith("/prj/film/")
     assert _gen(api_client, task, version, role="publish", file_type="ma", platform="darwin").status_code == 400
+
+
+# --- POST /commits/ idempotency ---
+
+
+def _commit_setup(api_client):
+    from users.tests.factories import UserFactory
+
+    user = UserFactory()
+    task = TaskFactory(cut_unit=CutUnitFactory())
+    task.cut_unit.project.team.set([user])
+    api_client.force_authenticate(user=user)
+    return task
+
+
+@pytest.mark.django_db
+def test_commit_create_same_idempotency_key_returns_same_commit_and_counts_once(api_client):
+    from tasks.models import Commit, CommitCounter
+
+    task = _commit_setup(api_client)
+    body = {"task": str(task.id), "message": "wip"}
+    key = "22222222-2222-2222-2222-222222222222"
+
+    first = api_client.post(reverse("commit-list"), body, HTTP_IDEMPOTENCY_KEY=key)
+    second = api_client.post(reverse("commit-list"), body, HTTP_IDEMPOTENCY_KEY=key)
+
+    assert first.status_code == second.status_code == status.HTTP_201_CREATED
+    assert first.json() == second.json()
+    assert first.json()["number"] == 1
+    assert Commit.objects.filter(task=task).count() == 1
+    assert CommitCounter.objects.get(task=task).current == 1
+
+
+@pytest.mark.django_db
+def test_commit_create_different_key_makes_a_new_commit(api_client):
+    from tasks.models import Commit, CommitCounter
+
+    task = _commit_setup(api_client)
+    body = {"task": str(task.id), "message": "wip"}
+
+    first = api_client.post(reverse("commit-list"), body, HTTP_IDEMPOTENCY_KEY="key-a")
+    second = api_client.post(reverse("commit-list"), body, HTTP_IDEMPOTENCY_KEY="key-b")
+
+    assert first.json()["id"] != second.json()["id"]
+    assert [first.json()["number"], second.json()["number"]] == [1, 2]
+    assert Commit.objects.filter(task=task).count() == 2
+    assert CommitCounter.objects.get(task=task).current == 2
+
+
+@pytest.mark.django_db
+def test_commit_create_without_key_is_not_deduplicated(api_client):
+    from tasks.models import Commit
+
+    task = _commit_setup(api_client)
+    body = {"task": str(task.id), "message": "wip"}
+    api_client.post(reverse("commit-list"), body)
+    api_client.post(reverse("commit-list"), body)
+    assert Commit.objects.filter(task=task).count() == 2

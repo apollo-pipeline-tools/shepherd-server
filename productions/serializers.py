@@ -11,6 +11,7 @@ from productions.models import (
     CutUnit,
     Project,
     Variation,
+    asset_parent_errors,
     cutunit_hierarchy_errors,
 )
 
@@ -48,9 +49,10 @@ class ProjectSerializer(
 
 
 class CutUnitSerializer(
-    ScopedRelatedFieldsMixin, NameFieldsMixin, ClientHiddenFieldsMixin, serializers.ModelSerializer
+    ScopedRelatedFieldsMixin, ImmutableFieldsMixin, NameFieldsMixin, ClientHiddenFieldsMixin, serializers.ModelSerializer
 ):
     client_hidden_fields = ("metadata",)
+    immutable_fields = ("project",)  # file paths and numbering hang off the project
     scoped_fields = {  # noqa: RUF012
         "project": "productions.views.ProjectViewSet",
         "parent": "productions.views.CutUnitViewSet",
@@ -89,9 +91,10 @@ class CutUnitSerializer(
 
 
 class AssetSerializer(
-    ScopedRelatedFieldsMixin, NameFieldsMixin, ClientHiddenFieldsMixin, serializers.ModelSerializer
+    ScopedRelatedFieldsMixin, ImmutableFieldsMixin, NameFieldsMixin, ClientHiddenFieldsMixin, serializers.ModelSerializer
 ):
     client_hidden_fields = ("metadata",)
+    immutable_fields = ("project",)
     scoped_fields = {  # noqa: RUF012
         "project": "productions.views.ProjectViewSet",
         "parent": "productions.views.AssetViewSet",
@@ -115,8 +118,27 @@ class AssetSerializer(
         # (project, name, sequence) uniqueness check against its model default
         validators = []
 
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        # model.clean() isn't run by DRF, so mirror it here (merge with the instance on PATCH)
+        def current(key):
+            return attrs[key] if key in attrs else getattr(self.instance, key, None)
 
-class VariationSerializer(ScopedRelatedFieldsMixin, NameFieldsMixin, serializers.ModelSerializer):
+        project = current("project")
+        errors = asset_parent_errors(
+            current("parent"),
+            project.pk if project else None,
+            self.instance.pk if self.instance else None,
+        )
+        if errors:
+            raise serializers.ValidationError(errors)
+        return attrs
+
+
+class VariationSerializer(
+    ScopedRelatedFieldsMixin, ImmutableFieldsMixin, NameFieldsMixin, serializers.ModelSerializer
+):
+    immutable_fields = ("head",)
     scoped_fields = {"head": "productions.views.AssetViewSet"}  # noqa: RUF012
 
     class Meta:

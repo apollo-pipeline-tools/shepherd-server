@@ -200,6 +200,17 @@ class CutUnit(Entity):
         return f"{self.project.code} | {self.type.title()}: {self.name}"
 
 
+def asset_parent_errors(parent, project_id, pk=None):
+    """{field: message} for an asset parent in another project or the asset itself; {} if fine."""
+    if parent is None:
+        return {}
+    if pk is not None and parent.pk == pk:
+        return {"parent": "An asset cannot be its own parent."}
+    if project_id is not None and parent.project_id != project_id:
+        return {"parent": "Parent must belong to the same project."}
+    return {}
+
+
 class Asset(Entity):
     """
     Represents a named production asset (e.g., 'Potato').
@@ -210,6 +221,12 @@ class Asset(Entity):
         default=0,
         help_text="1-based; disambiguates assets sharing a name in a project. Assigned on create.",
     )
+
+    def clean(self):
+        super().clean()
+        errors = asset_parent_errors(self.parent, self.project_id, self.pk)
+        if errors:
+            raise ValidationError(errors)
 
     @property
     def category(self):

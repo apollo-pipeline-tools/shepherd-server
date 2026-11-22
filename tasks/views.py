@@ -191,7 +191,11 @@ class TaskViewSet(viewsets.ModelViewSet):
         task = self.get_object()
         role = request.data.get("role")
         version = commit = None
-        if request.data.get("version_id") or role not in ("export", "resource", *COMMIT_ROLES):
+        if request.data.get("version_id") or role not in (
+            "export",
+            "resource",
+            *COMMIT_ROLES,
+        ):
             # exports, resources, wip files and previews don't need a version; every other role does
             version = get_object_or_404(
                 Version, pk=request.data.get("version_id"), task=task
@@ -232,7 +236,9 @@ class TaskViewSet(viewsets.ModelViewSet):
         share_ok = str(request.data.get("share_ok", "")).lower() in ("true", "1", "yes")
         result["method"] = (
             "direct"
-            if getattr(request.user, "site", "studio") == "studio" and share_ok and platform
+            if getattr(request.user, "site", "studio") == "studio"
+            and share_ok
+            and platform
             else "http"
         )
         return Response(result)
@@ -338,7 +344,9 @@ class VersionViewSet(
 
 
 class CommitViewSet(viewsets.ModelViewSet):
-    queryset = Commit.objects.all().prefetch_related("files").order_by("-created_at", "id")
+    queryset = (
+        Commit.objects.all().prefetch_related("files").order_by("-created_at", "id")
+    )
     serializer_class = CommitSerializer
     permission_classes = [
         permissions.IsAuthenticated,
@@ -364,6 +372,7 @@ class CommitViewSet(viewsets.ModelViewSet):
         "task__status__is_client_allowed": True,
     }
 
+    @idempotent
     def create(self, request, *args, **kwargs):
         task = get_object_or_404(
             scope_queryset(request, Task.objects.all(), TaskViewSet),
