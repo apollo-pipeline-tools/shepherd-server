@@ -18,6 +18,7 @@ from core.permissions import ActionTierPermission, is_valid_tier
 OPT_OUT = {
     "CustomTokenObtainPairView",  # login: unauthenticated by definition (SimpleJWT sets permission_classes = ())
     "CustomTokenRefreshView",  # token refresh: same
+    "HandoffExchangeView",  # unauthenticated: the one-time code is the credential
     "APIRootView",  # DRF's browsable index page from DefaultRouter
 }
 

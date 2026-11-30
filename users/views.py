@@ -1,18 +1,26 @@
 from rest_framework import mixins, permissions, viewsets, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
+from rest_framework.views import APIView
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.exceptions import TokenError, InvalidToken
-from django.utils import timezone
 from users.models import User, JWTToken
 from users.serializers import (
     UserCreateSerializer,
     UserSerializer,
     UserAdminUpdateSerializer,
     UserSelfUpdateSerializer,
+    HandoffCreateSerializer,
+    HandoffExchangeSerializer,
 )
-from users.services import revoke_all_sessions
+from users.services import (
+    InvalidHandoffCode,
+    create_handoff_code,
+    exchange_handoff_code,
+    record_session,
+    revoke_all_sessions,
+)
 from core.permissions import ActionTierPermission
 
 
@@ -31,29 +39,21 @@ class CustomTokenObtainPairView(TokenObtainPairView):
         except TokenError as e:
             raise InvalidToken(e.args[0])
 
-        JWTToken.objects.create(
-            user=serializer.user,
-            refresh_token=serializer.validated_data["refresh"],
+        record_session(
+            serializer.user,
+            serializer.validated_data["refresh"],
             os=request.META.get("HTTP_X_CLIENT_OS", ""),
-            browser=request.META.get("HTTP_USER_AGENT", "")[:150],
-            ip=self._client_ip(request),
-            expires_time=self._refresh_expiry(serializer.validated_data["refresh"]),
+            browser=request.META.get("HTTP_USER_AGENT", ""),
+            ip=_client_ip(request),
         )
         return Response(serializer.validated_data, status=status.HTTP_200_OK)
 
-    @staticmethod
-    def _client_ip(request):
-        xff = request.META.get("HTTP_X_FORWARDED_FOR")
-        if xff:
-            return xff.split(",")[0].strip()
-        return request.META.get("REMOTE_ADDR")
 
-    @staticmethod
-    def _refresh_expiry(refresh_str):
-        token = RefreshToken(refresh_str)
-        return timezone.datetime.fromtimestamp(
-            token["exp"], tz=timezone.get_current_timezone()
-        )
+def _client_ip(request):
+    xff = request.META.get("HTTP_X_FORWARDED_FOR")
+    if xff:
+        return xff.split(",")[0].strip()
+    return request.META.get("REMOTE_ADDR")
 
 
 class CustomTokenRefreshView(TokenRefreshView):
@@ -96,6 +96,49 @@ class LogoutView(viewsets.ViewSet):
             )
 
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class HandoffViewSet(viewsets.ViewSet):
+    """A logged-in, non-client user asks for a one-time code for a DCC."""
+
+    action_tiers = {"create": "staff"}
+
+    def create(self, request):
+        serializer = HandoffCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        code, record = create_handoff_code(
+            request.user, serializer.validated_data["client"]
+        )
+        return Response(
+            {"code": code, "expires_at": record.expires_at},
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class HandoffExchangeView(APIView):
+    """The DCC trades the code for its own token pair. The code is the credential."""
+
+    authentication_classes = ()
+    permission_classes = (permissions.AllowAny,)
+
+    def post(self, request):
+        serializer = HandoffExchangeSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            tokens = exchange_handoff_code(
+                serializer.validated_data["code"],
+                os=request.META.get("HTTP_X_CLIENT_OS", ""),
+                ip=_client_ip(request),
+            )
+        except InvalidHandoffCode:
+            return Response(
+                {
+                    "detail": "Invalid or expired handoff code.",
+                    "code": "invalid_handoff",
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return Response(tokens, status=status.HTTP_200_OK)
 
 
 class IsSelfOrAdmin(permissions.BasePermission):
@@ -160,8 +203,8 @@ class UserViewSet(
         if not request.user.is_admin:
             return Response(status=status.HTTP_403_FORBIDDEN)
         target = self.get_object()
+        target.deactivate()
         revoke_all_sessions(target)
-        JWTToken.objects.filter(user=target, is_active=True).update(is_active=False)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     @action(detail=True, methods=["post"])

@@ -27,6 +27,14 @@ def test_revoke_all_sessions_deactivates_all_active_tokens():
 
 
 @pytest.mark.django_db
+def test_revoke_all_sessions_keeps_the_user_active():
+    user = UserFactory()
+    revoke_all_sessions(user)
+    user.refresh_from_db()
+    assert user.is_active is True
+
+
+@pytest.mark.django_db
 def test_revoke_all_sessions_ignores_already_inactive_tokens():
     user = UserFactory()
     token = JWTToken.objects.create(

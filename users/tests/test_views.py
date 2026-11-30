@@ -322,6 +322,7 @@ def test_set_password_revokes_sessions(api_client):
     assert not JWTToken.objects.filter(user=target, is_active=True).exists()
     target.refresh_from_db()
     assert target.check_password("newpass123")
+    assert target.is_active is True
 
 
 @pytest.mark.django_db

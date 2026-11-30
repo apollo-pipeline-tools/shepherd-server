@@ -84,7 +84,7 @@ class ActionTierPermission(permissions.BasePermission):
         tiers = getattr(view, "action_tiers", None)
 
         if tiers is None:
-            return user.is_client  # clients are denied and staff pass
+            return not user.is_client  # clients are denied and staff pass
 
         action = getattr(view, "action", None)
         if action is None:  # e.g. OPTIONS / unmapped method

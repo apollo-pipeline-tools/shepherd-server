@@ -1,3 +1,5 @@
+import uuid
+
 from django.contrib.postgres.fields import ArrayField
 from django.core.exceptions import ValidationError
 from django.db import models
@@ -130,3 +132,24 @@ class JWTToken(BaseModel):
 
     def __str__(self):
         return f"Token for {self.user.username} ({self.ip})"
+
+
+class HandoffCode(models.Model):
+    """
+    One-time code a logged-in client hands to a DCC it launches, which the DCC
+    exchanges for its own token pair. Only the SHA-256 of the code is stored.
+    Hard-deleted, so not a BaseModel.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    code_hash = models.CharField(max_length=64, unique=True)
+    user = models.ForeignKey(
+        User, on_delete=models.CASCADE, related_name="handoff_codes"
+    )
+    client = models.CharField(max_length=32)  # e.g. "maya"
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField()
+    used_at = models.DateTimeField(null=True, blank=True)
+
+    def __str__(self):
+        return f"Handoff code for {self.client}"

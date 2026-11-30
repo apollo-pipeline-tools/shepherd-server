@@ -89,6 +89,14 @@ class UserAdminUpdateSerializer(UserSerializer):
         ]
 
 
+class HandoffCreateSerializer(serializers.Serializer):
+    client = serializers.RegexField(r"^[a-z0-9_-]{1,32}\Z")
+
+
+class HandoffExchangeSerializer(serializers.Serializer):
+    code = serializers.CharField(write_only=True)
+
+
 class UserCreateSerializer(serializers.ModelSerializer):
     password = serializers.CharField(write_only=True, required=False, allow_null=True)
 

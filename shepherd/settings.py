@@ -42,6 +42,9 @@ FILE_COPY_MODE = config("FILE_COPY_MODE", default="inline")
 TRANSFER_TMP_LOCATION = config("TRANSFER_TMP_LOCATION", default="inplace")
 REGISTER_VERIFY_HASH = config("REGISTER_VERIFY_HASH", default=True, cast=bool)
 
+# Lifetime (seconds) of a one-time DCC handoff code (POST /auth/handoff/).
+HANDOFF_CODE_TTL = config("HANDOFF_CODE_TTL", default=600, cast=int)
+
 # WIP (commit) files kept on the server. STORE_WIP_DEFAULT seeds Project.store_wip for
 # new projects. WIP_KEEP_LAST: default for `manage.py prune_wip` (keep the files of the
 # last N commits per task); unset means pruning is disabled.

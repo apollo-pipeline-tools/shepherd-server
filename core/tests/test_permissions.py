@@ -3,7 +3,12 @@ from unittest.mock import MagicMock
 from django.urls import get_resolver
 
 from core.permissions import IsAdminOrReadOnly, IsSupervisorOrReadOnly
-from users.tests.factories import UserFactory, AdminRoleFactory, SupervisorRoleFactory
+from users.tests.factories import (
+    UserFactory,
+    AdminRoleFactory,
+    SupervisorRoleFactory,
+    ClientRoleFactory,
+)
 from core.permissions import ActionTierPermission, TIER_CHECKS, is_valid_tier
 
 
@@ -113,3 +118,12 @@ def test_is_supervisor_or_read_only_allows_write_for_admin_via_implied_superviso
     permission = IsSupervisorOrReadOnly()
     user = UserFactory(role=AdminRoleFactory())
     assert permission.has_permission(_request("POST", user), None) is True
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("role_factory, allowed", [(None, True), (ClientRoleFactory, False)])
+def test_view_without_action_tiers_is_staff_only(role_factory, allowed):
+    user = UserFactory(role=role_factory() if role_factory else None)
+    request = MagicMock(user=user)
+    view = MagicMock(spec=[])  # no action_tiers attribute
+    assert ActionTierPermission().has_permission(request, view) is allowed
